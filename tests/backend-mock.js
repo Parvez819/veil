@@ -1,0 +1,109 @@
+// Local stand-in for backend-firebase.js, for browser tests only.
+// Tabs in one browser context share data via localStorage + BroadcastChannel and
+// enforce the same access rules as firestore.rules.
+export function createMockBackend() {
+  const LS = "mdb:";
+  const ch = new BroadcastChannel("mockdb");
+  let mem = null;
+  const M = () => { if (!mem) { mem = new Map(); for (const k of Object.keys(localStorage)) if (k.startsWith(LS)) mem.set(k.slice(LS.length), localStorage.getItem(k)); } return mem; };
+  const listeners = new Set();
+  const notify = () => listeners.forEach(l => { try { l(); } catch (e) { console.error(e); } });
+  ch.onmessage = e => { const { p, v } = e.data; if (v === null) M().delete(p); else M().set(p, v); notify(); };
+  const tick = (ms = 5) => new Promise(r => setTimeout(r, ms));
+  const err = code => Object.assign(new Error(code), { code });
+  const read = p => { const v = M().get(p); return v ? JSON.parse(v) : undefined; };
+  const seg = p => p.split("/");
+
+  // ---- auth
+  const ACC = "mock:accounts";
+  const accounts = () => JSON.parse(localStorage.getItem(ACC) || "{}");
+  const saveAcc = a => localStorage.setItem(ACC, JSON.stringify(a));
+  let uid = sessionStorage.getItem("mock:uid") || null;
+  const authCbs = new Set();
+  const cur = () => { if (!uid) return null; const a = Object.values(accounts()).find(x => x.uid === uid); return a ? { uid, email: a.email, verified: !!a.verified, name: a.name } : null; };
+  const setUid = u => { uid = u; if (u) sessionStorage.setItem("mock:uid", u); else sessionStorage.removeItem("mock:uid"); setTimeout(() => authCbs.forEach(cb => cb(cur())), 10); };
+  window.__mockVerify = email => { const a = accounts(); if (a[email]) { a[email].verified = true; saveAcc(a); } };
+  const auth = {
+    current: cur,
+    onChange: cb => { authCbs.add(cb); setTimeout(() => cb(cur()), 20); return () => authCbs.delete(cb); },
+    async signUp(name, email, pass) {
+      await tick(30); const a = accounts();
+      if (a[email]) throw err("auth/email-already-in-use");
+      if (pass.length < 6) throw err("auth/weak-password");
+      a[email] = { uid: "u" + Math.random().toString(36).slice(2, 12), email, pass, name, verified: false }; saveAcc(a);
+      setUid(a[email].uid); return cur();
+    },
+    async signIn(email, pass) { await tick(30); const a = accounts()[email]; if (!a || a.pass !== pass) throw err("auth/invalid-credential"); setUid(a.uid); return cur(); },
+    async sendVerify() {},
+    async refresh() { await tick(10); return cur(); },
+    async reset() {},
+    async signOut() { setUid(null); },
+    async setName() {},
+  };
+
+  // ---- rules (mirror firestore.rules)
+  const me = () => uid;
+  const verifiedEmail = () => { const c = cur(); return c && c.verified ? c.email : null; };
+  function canRead(p) {
+    const s = seg(p); if (!me()) return false;
+    if (s[0] === "data" && s[1] === "users") return s[2] === me();
+    if (s[0] === "knock") return s[1] === me();
+    return true;
+  }
+  function canWrite(p, v) {
+    const s = seg(p); if (!me()) return false;
+    if (s[0] === "data" && s[1] === "users") return s[2] === me();
+    if (["profiles", "people", "presence"].includes(s[0])) return s[1] === me();
+    if (s[0] === "outbox") return s[1] === me();
+    if (s[0] === "lookup") return !!verifiedEmail() && s[1] === verifiedEmail() && (v === null || v.uid === me());
+    if (s[0] === "knock") return v === null ? (s[1] === me() || s[3] === me()) : s[3] === me();
+    return false;
+  }
+  const freeze = o => JSON.parse(JSON.stringify(o));
+  const snapDoc = p => { const d = canRead(p) ? read(p) : undefined; return { id: seg(p).pop(), exists: d !== undefined, data: () => (d === undefined ? undefined : freeze(d)), metadata: { fromCache: false, hasPendingWrites: false }, _j: JSON.stringify(d ?? null) }; };
+  const qs = docs => ({ docs, size: docs.length, empty: !docs.length, docChanges: () => [], metadata: { fromCache: false, hasPendingWrites: false } });
+  function docRef(p) {
+    if (seg(p).length % 2) throw new TypeError("doc path needs even segments: " + p);
+    const write = async v => {
+      await tick(15);
+      if (!canWrite(p, v)) throw { code: "invalid_argument", message: "denied " + p };
+      const j = v === null ? null : JSON.stringify(v);
+      if (j === null) { localStorage.removeItem(LS + p); M().delete(p); } else { localStorage.setItem(LS + p, j); M().set(p, j); }
+      ch.postMessage({ p, v: j }); notify();
+    };
+    return {
+      id: seg(p).pop(), path: p,
+      async get() { await tick(); return snapDoc(p); },
+      set: v => write(v), delete: () => write(null),
+      async update(v) { const c = read(p); if (!c) throw { code: "invalid_argument" }; return write({ ...c, ...v }); },
+      onSnapshot(next) { let last; const l = () => { const s = snapDoc(p); if (s._j !== last) { last = s._j; next(s); } }; listeners.add(l); setTimeout(l, 8); return () => listeners.delete(l); },
+      collection: sub => collRef(p + "/" + sub),
+    };
+  }
+  function collRef(p, filters = []) {
+    const depth = seg(p).length + 1;
+    const docs = () => [...M().keys()].filter(x => x.startsWith(p + "/") && seg(x).length === depth && canRead(x)).sort().map(snapDoc)
+      .filter(s => filters.every(([f, op, v]) => op !== "==" || s.data()?.[f] === v));
+    const q = {
+      path: p, where: (f, op, v) => collRef(p, [...filters, [f, op, v]]), orderBy: () => q, limit: () => q,
+      async get() { await tick(); return qs(docs()); },
+      onSnapshot(next) { let last; const l = () => { const ds = docs(); const j = JSON.stringify(ds.map(d => [d.id, d._j])); if (j !== last) { last = j; next(qs(ds)); } }; listeners.add(l); setTimeout(l, 8); return () => listeners.delete(l); },
+      doc: id => docRef(p + "/" + (id || Math.random().toString(36).slice(2))),
+    };
+    return q;
+  }
+  const db = { doc: docRef, collection: p => collRef(p) };
+  const people = {
+    async get(ids) { const o = {}; for (const id of ids) { const d = read("people/" + id); o[id] = { name: d?.name || "" }; } return o; },
+    set: name => docRef("people/" + me()).set({ name, at: Date.now() }),
+  };
+  const lookup = {
+    async find(email) { const d = read("lookup/" + email); return d?.uid || null; },
+    async claim() { const e = verifiedEmail(); if (e) await docRef("lookup/" + e).set({ uid: me(), at: Date.now() }); },
+  };
+  const presence = {
+    set: fields => docRef("presence/" + me()).set({ ...fields, at: Date.now() }).catch(() => {}),
+    watch: (id, cb) => docRef("presence/" + id).onSnapshot(s => cb(s.exists ? s.data() : null)),
+  };
+  return { auth, db, people, lookup, presence, kind: "mock" };
+}

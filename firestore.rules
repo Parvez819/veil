@@ -1,0 +1,58 @@
+rules_version = '2';
+// Veil security rules. Paste these into Firebase console > Firestore Database > Rules > Publish.
+// The server only stores ciphertext, public keys, opaque stream tags, names and timestamps.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+
+    // Private per-person data: encrypted key backup, settings, hidden-chat vault,
+    // read markers, contacts. Only the owner can read or write it.
+    match /data/users/{uid}/{docId} {
+      allow read, write: if isMe(uid);
+    }
+
+    // Public keys, needed to encrypt messages to someone. One document per person.
+    match /profiles/{uid} {
+      allow get: if signedIn();
+      allow write: if isMe(uid);
+    }
+
+    // Display names.
+    match /people/{uid} {
+      allow get: if signedIn();
+      allow write: if isMe(uid)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 60;
+    }
+
+    // Online status and typing indicator.
+    match /presence/{uid} {
+      allow get: if signedIn();
+      allow write: if isMe(uid);
+    }
+
+    // Find someone by their verified email (exact match only; nobody can browse the list).
+    match /lookup/{email} {
+      allow get: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.token.email_verified == true
+        && email == request.auth.token.email.lower()
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Encrypted messages. Everyone writes only to their own outbox.
+    match /outbox/{uid}/b/{docId} {
+      allow read: if signedIn();
+      allow write: if isMe(uid);
+    }
+
+    // "Someone started a chat with you" - readable only by the person being contacted.
+    match /knock/{to}/from/{from} {
+      allow read: if isMe(to);
+      allow create, update: if isMe(from);
+      allow delete: if isMe(to) || isMe(from);
+    }
+  }
+}

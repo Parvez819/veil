@@ -1,0 +1,146 @@
+// Standalone Veil: two people sign up, verify, find each other by email, chat, block, hide, sign out/in.
+import { createRequire } from "node:module";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const require = createRequire(import.meta.url);
+const { chromium } = require("/opt/npm-tools/node_modules/playwright");
+const BASE = "http://127.0.0.1:8766/index.html";
+const SHOTS = "/home/claude/veil-android/tests/shots"; fs.mkdirSync(SHOTS, { recursive: true });
+const t0 = Date.now(); const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
+const errors = [];
+const nativeMock = () => { window.__native = { shared: [], secure: [], opened: [] }; window.VeilNative = {
+  share: t => { window.__native.shared.push(t); return true; }, setSecure: b => { window.__native.secure.push(b); return true; },
+  openUrl: u => { window.__native.opened.push(u); return true; }, copy: () => true, version: () => "1.0.7", setBadge: () => true }; };
+
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+await ctx.addInitScript(nativeMock);
+const shot = (p, n) => p.screenshot({ path: `${SHOTS}/${n}.png` });
+const pin = async (p, d) => { for (const c of d) await p.click(`#sheet .key[data-k="${c}"]`); };
+async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); await p.goto(BASE); return p; }
+async function signUp(p, name, email, pass, code, shots) {
+  await p.waitForSelector("#welcome:not([hidden])");
+  if (shots) await shot(p, "s01-welcome");
+  await p.click("#go-create");
+  await p.fill("#auth-name", name); await p.fill("#auth-email", email); await p.fill("#auth-pass", pass);
+  if (shots) await shot(p, "s02-signup");
+  await p.click("#auth-go");
+  await p.waitForSelector("#verify:not([hidden])");
+  if (shots) await shot(p, "s03-verify");
+  await p.click("#verify-done");
+  await p.waitForFunction(() => document.querySelector("#verify-err").textContent.includes("Not verified"));
+  await p.evaluate(e => window.__mockVerify(e), email);
+  await p.click("#verify-done");
+  await p.waitForSelector("#create:not([hidden])");
+  await p.fill("#passcode-new", code); await p.fill("#passcode-confirm", code);
+  await p.click("#create-go");
+  await p.waitForSelector("#app:not([hidden])", { timeout: 20000 });
+}
+
+const A = await open("aanya");
+await signUp(A, "Aanya Rao", "aanya@example.com", "aanya-pass-1", "Mango-Lassi-42", true);
+log("aanya signed up + verified + keys");
+const B = await open("rohan");
+await signUp(B, "Rohan Mehta", "rohan@example.com", "rohan-pass-1", "Chai&Rain-2026");
+log("rohan signed up");
+
+// lookup docs bound to verified email; private data not readable by others
+const store = await A.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("mdb:")).join("\n"));
+assert.ok(store.includes("mdb:lookup/aanya@example.com") && store.includes("mdb:lookup/rohan@example.com"));
+
+// Aanya: unknown email, then add Rohan
+await A.waitForSelector("#empty-new");
+await shot(A, "s04-empty");
+await A.click("#empty-new");
+await A.fill("#add-email", "nobody@example.com"); await A.click("#add-go");
+await A.waitForFunction(() => document.querySelector("#add-err").textContent.includes("No Veil account"));
+await A.fill("#add-email", "rohan@example.com");
+await shot(A, "s05-add");
+await A.click("#add-go");
+await A.waitForSelector("#composer:not([hidden])", { timeout: 10000 });
+await A.fill("#draft", "Hey Rohan! Installed Veil from the link 🎉"); await A.click("#send");
+log("aanya added rohan by email and sent");
+
+// Rohan: message request
+await B.waitForSelector("#list .row[data-peer] .badge", { timeout: 15000 });
+assert.match(await B.textContent("#list .row"), /Aanya Rao/);
+assert.match(await B.textContent("#list .row .tag"), /New/);
+await B.click("#list .row[data-peer]");
+await B.waitForSelector("#reqbar:not([hidden])");
+await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("Installed Veil"));
+await shot(B, "s06-request");
+await B.click("#req-add");
+await B.waitForSelector("#reqbar", { state: "hidden" });
+await B.fill("#draft", "Got it! Works on my phone too."); await B.click("#send");
+await A.waitForFunction(() => document.querySelector("#msgs").textContent.includes("Works on my phone"), null, { timeout: 15000 });
+await A.waitForSelector("#msgs .b.me .meta .read", { timeout: 15000 });
+log("request accepted, reply + read receipt");
+
+// typing + online via presence
+await B.type("#draft", "typing", { delay: 30 });
+await A.waitForFunction(() => document.querySelector("#chat-status").textContent.includes("typing"), null, { polling: 200, timeout: 10000 });
+await B.fill("#draft", ""); await B.evaluate(() => document.querySelector("#draft").dispatchEvent(new Event("input")));
+log("typing indicator via presence");
+await A.fill("#draft", "Let's plan Saturday here. Nobody else can read this."); await A.click("#send");
+await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("Saturday"), null, { polling: 200 });
+await A.waitForTimeout(300); await shot(A, "s07-chat");
+
+// ciphertext only
+const dump = await A.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("mdb:")).map(k => localStorage.getItem(k)).join("\n"));
+for (const s of ["Installed Veil", "Works on my phone", "Saturday", "Mango-Lassi"]) assert.equal(dump.includes(s), false, "leak " + s);
+log("server data is ciphertext only");
+
+// back button closes chat
+assert.equal(await A.evaluate(() => window.veilBack()), true);
+await A.waitForSelector("#chat-top", { state: "hidden" });
+// invite via Android share sheet
+await A.click("#btn-settings"); await A.waitForSelector("#sheet .set-group");
+await A.waitForTimeout(300); await shot(A, "s08-settings");
+await A.click('#sheet [data-act="invite"]');
+const shared = await A.evaluate(() => window.__native.shared);
+assert.equal(shared.length, 1); assert.match(shared[0], /releases\/latest\/download\/veil\.apk/); assert.match(shared[0], /aanya@example\.com/);
+log("invite goes to share sheet with download link + email");
+
+// hidden chat on Rohan's side: screenshots blocked while open
+await B.evaluate(() => window.veilBack());
+await B.click("#list .row[data-peer]", { button: "right" });
+await B.click('#sheet [data-act="hide"]'); await B.click('#sheet [data-act="go"]');
+await pin(B, "1357"); await B.waitForFunction(() => document.querySelector("#sheet h2")?.textContent.includes("again")); await pin(B, "1357");
+await B.click('#sheet [data-act="skip"]'); await B.click('#sheet [data-act="close"]');
+await B.waitForFunction(() => !document.querySelector("#list .row[data-peer]"));
+await B.fill("#search-pin", "1357");
+await B.waitForSelector("#vault:not([hidden])");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true);
+await B.click("#vault-lock");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false);
+log("hidden chat + screenshot blocking while vault open");
+
+// block: Aanya blocks Rohan -> his new messages don't reach her
+if (await A.isVisible("#scrim")) await A.click("#scrim");
+await A.click("#list .row[data-peer]");
+await A.click("#chat-more"); await A.click('#sheet [data-act="block"]'); await A.click('#sheet [data-act="go"]');
+await A.waitForFunction(() => !document.querySelector("#list .row[data-peer]"));
+await B.fill("#search-pin", "1357"); await B.waitForSelector("#vault:not([hidden])");
+await B.click("#vault-list .row[data-peer]"); await B.fill("#draft", "are you there?"); await B.click("#send");
+await A.waitForTimeout(1200);
+assert.equal(await A.$("#list .row[data-peer]"), null);
+log("blocked contact can't reach you");
+await A.click("#btn-settings"); await A.click('#sheet [data-act="blocked"]'); await A.click('#sheet [data-act="unblock"]'); await A.click('#sheet [data-act="close"]');
+await A.waitForSelector("#list .row[data-peer]", { timeout: 10000 });
+log("unblock restores the chat");
+
+// sign out + sign back in on the same phone: needs password and passcode, history decrypts
+await A.evaluate(() => window.veilBack()); await A.click("#btn-settings"); await A.click('#sheet [data-act="signout"]'); await A.click('#sheet [data-act="go"]');
+await A.waitForSelector("#welcome:not([hidden])", { timeout: 15000 });
+await A.click("#go-signin"); await A.fill("#auth-email", "aanya@example.com"); await A.fill("#auth-pass", "wrong-pass"); await A.click("#auth-go");
+await A.waitForFunction(() => document.querySelector("#auth-err").textContent.includes("wrong"));
+await A.fill("#auth-pass", "aanya-pass-1"); await A.click("#auth-go");
+await A.waitForSelector("#unlock:not([hidden])", { timeout: 15000 });
+await A.fill("#passcode-unlock", "Mango-Lassi-42"); await A.click("#unlock-go");
+await A.waitForSelector("#list .row[data-peer]", { timeout: 15000 });
+await A.click("#list .row[data-peer]");
+await A.waitForFunction(() => document.querySelector("#msgs").textContent.includes("Saturday"));
+log("sign out / sign in restores history with passcode");
+
+console.log(errors.length ? "PAGE ERRORS:\n" + errors.join("\n") : "no page errors");
+await browser.close(); log("STANDALONE E2E PASSED");

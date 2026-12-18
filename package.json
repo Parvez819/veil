@@ -1,0 +1,16 @@
+{
+  "name": "veil-android",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Veil: private, end-to-end encrypted messenger (Android app)",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:test": "node build.mjs --test"
+  },
+  "dependencies": {
+    "@fontsource/geist-sans": "5.3.1",
+    "@fontsource/instrument-serif": "5.3.1",
+    "esbuild": "0.28.2",
+    "firebase": "13.5.1"
+  }
+}

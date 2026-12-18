@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Version numbers come from the GitHub build (-PveilVersionCode / -PveilVersionName).
+def vCode = Integer.parseInt((project.findProperty('veilVersionCode') ?: '1').toString())
+def vName = (project.findProperty('veilVersionName') ?: '1.0.0').toString()
+def keystore = System.getenv('VEIL_KEYSTORE')
+
+android {
+    namespace 'app.veil.chat'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.veil.chat'
+        minSdk 24
+        targetSdk 34
+        versionCode vCode
+        versionName vName
+    }
+
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword System.getenv('VEIL_STORE_PASSWORD')
+                keyAlias System.getenv('VEIL_KEY_ALIAS')
+                keyPassword System.getenv('VEIL_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Without the signing secrets (e.g. a local build) fall back to the debug key.
+            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

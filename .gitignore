@@ -1,0 +1,11 @@
+node_modules/
+build-test/
+tests/shots/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/
+*.jks
+*.keystore
+.DS_Store
