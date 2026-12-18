@@ -74,6 +74,7 @@ export function createMockBackend() {
     return {
       id: seg(p).pop(), path: p,
       async get() { await tick(); return snapDoc(p); },
+      async getFresh() { await tick(); return snapDoc(p); },
       set: v => write(v), delete: () => write(null),
       async update(v) { const c = read(p); if (!c) throw { code: "invalid_argument" }; return write({ ...c, ...v }); },
       onSnapshot(next) { let last; const l = () => { const s = snapDoc(p); if (s._j !== last) { last = s._j; next(s); } }; listeners.add(l); setTimeout(l, 8); return () => listeners.delete(l); },

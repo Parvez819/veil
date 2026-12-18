@@ -9,7 +9,7 @@ import {
 } from "firebase/auth";
 import {
   initializeFirestore, memoryLocalCache, doc, collection, getDoc, setDoc, updateDoc, deleteDoc,
-  onSnapshot, query, where, orderBy, limit, getDocs,
+  onSnapshot, query, where, orderBy, limit, getDocs, getDocFromServer,
 } from "firebase/firestore";
 
 const CODES = {
@@ -44,6 +44,8 @@ export function createBackend(config) {
     return {
       id: r.id, path,
       get: () => getDoc(r).then(wrapDoc, rethrow),
+      // Straight from the server, never the local cache: used before anything is created.
+      getFresh: () => getDocFromServer(r).then(wrapDoc, rethrow),
       set: data => setDoc(r, data).catch(rethrow),
       update: data => updateDoc(r, data).catch(rethrow),
       delete: () => deleteDoc(r).catch(rethrow),

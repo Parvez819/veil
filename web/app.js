@@ -47,7 +47,15 @@ const P = {
 
 // ---------------- small helpers ----------------
 
-function fresh(ref, ms = 15000) {
+async function fresh(ref, ms = 20000) {
+  if (typeof ref.getFresh === "function") {
+    let last;
+    for (let i = 0; i < 3; i++) {
+      try { return await Promise.race([ref.getFresh(), sleep(ms).then(() => { throw { code: "timeout", raw: "timeout" }; })]); }
+      catch (e) { last = e; if (e?.code === "invalid_argument") break; await sleep(800 * (i + 1)); }
+    }
+    throw last;
+  }
   return new Promise((res, rej) => {
     let done = false, unsub = null;
     const t = setTimeout(() => { if (!done) { done = true; unsub && unsub(); rej({ code: "timeout" }); } }, ms);
@@ -93,6 +101,7 @@ function writeError(e) {
   else if (c === "resource_exhausted") toast("The server is busy. Try again in a moment.");
   else toast("Couldn't save. Check your connection.");
 }
+const errCode = e => String(e?.raw || e?.code || e?.name || e?.message || "unknown").replace(/^firestore\//, "");
 function listenErr(e) { if (e?.code === "invalid_argument") console.warn("listener refused", e); }
 
 const idb = {
@@ -244,7 +253,7 @@ async function afterVerified() {
   S.device = deviceId();
   let snaps;
   try { snaps = await Promise.all([fresh(db.doc(P.identity())), fresh(db.doc(P.profile(S.me))), fresh(db.doc(P.settings()))]); }
-  catch (e) { console.error(e); return gate("Couldn't reach your messages", "Veil couldn't connect to its server just now. Check your internet connection, then reopen the app."); }
+  catch (e) { console.error(e); return gate("Couldn't reach your messages", `Veil couldn't connect to its server just now (${errCode(e)}). Check your internet connection, then reopen the app.`); }
   const [idSnap, profSnap, setSnap] = snaps;
   S.backup = idSnap.exists ? idSnap.data() : null;
   S.myProfile = profSnap.exists ? profSnap.data() : null;
@@ -276,7 +285,7 @@ $("create-form").onsubmit = async e => {
   if (a !== b) { err.textContent = "Those don't match."; return shake("create-form"); }
   err.textContent = ""; const btn = $("create-go"); btn.disabled = true; btn.textContent = "Generating your keys…";
   try { await createIdentity(a); }
-  catch (x) { console.error(x); err.textContent = "Couldn't save your keys. Check your connection and try again."; }
+  catch (x) { console.error(x); err.textContent = `Couldn't save your keys (${errCode(x)}). ` + (errCode(x) === "permission-denied" ? "Check the Firestore rules are published." : "Check your connection and try again."); }
   finally { btn.disabled = false; btn.textContent = "Encrypt and continue"; }
 };
 async function createIdentity(pass) {
