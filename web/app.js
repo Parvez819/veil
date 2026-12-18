@@ -38,6 +38,7 @@ const P = {
   guard: () => `data/users/${S.me}/guard`,
   reads: () => `data/users/${S.me}/reads`,
   contacts: () => `data/users/${S.me}/contacts`,
+  push: () => `data/users/${S.me}/push`,
   profile: id => `profiles/${id}`,
   box: id => `outbox/${id}/b`,
   doc: (id, docId) => `outbox/${id}/b/${docId}`,
@@ -364,6 +365,7 @@ async function enter(isNew) {
     if (s.metadata.fromCache || wq.get(P.vault())?.busy) return;
     S.vault = s.exists ? s.data() : null;
     try { S.hidden = new Set(S.vault?.set ? await V.openSet(S.keys.acctKey, S.vault.set) : []); } catch { S.hidden = new Set(); }
+    S.vaultLoaded = true;
     render();
   }, listenErr);
   db.doc(P.guard()).onSnapshot(s => { if (!s.metadata.fromCache) S.guard = s.exists ? JSON.parse(JSON.stringify(s.data())) : {}; }, listenErr);
@@ -377,6 +379,7 @@ async function enter(isNew) {
     if (s.metadata.fromCache || s.metadata.hasPendingWrites || wq.get(P.contacts())?.busy) return;
     const d = s.exists ? JSON.parse(JSON.stringify(s.data())) : {};
     S.contacts = { c: d.c || {}, blocked: d.blocked || {} };
+    S.contactsLoaded = true;
     syncPeers();
   }, listenErr);
   db.collection(P.knockIn()).onSnapshot(s => { S.knocks = new Set(s.docs.map(d => d.id)); syncPeers(); }, listenErr);
@@ -386,8 +389,81 @@ async function enter(isNew) {
   setInterval(() => { if (document.visibilityState === "visible") setPresence(true); }, 30000);
   refreshNames();
   render();
+  setupPush();
+  const op = native("takeOpen"); if (op) openWhenReady(op);
+  setTimeout(maybeAskNotify, isNew ? 2500 : 1500);
   if (isNew) setTimeout(() => toast("Your keys are ready. Tap the pencil to add a friend by email."), 500);
 }
+
+// ---------------- push notifications ----------------
+// The phone gets a data-only push ("new message from <name>"); content never leaves the app encrypted.
+
+async function savePushToken(t) {
+  if (!S.entered || !t || S.settings.notify === false || S.pushSaved === t) return;
+  try {
+    const snap = await S.db.doc(P.push()).get();
+    const cur = snap.exists ? JSON.parse(JSON.stringify(snap.data().devices || {})) : {};
+    const now = Date.now();
+    for (const k in cur) if (!cur[k] || now - (cur[k].at || 0) > 90 * 864e5 || (cur[k].t === t && k !== S.device)) delete cur[k];
+    cur[S.device] = { t, at: now };
+    await save(P.push(), () => ({ devices: cur }));
+    S.pushSaved = t;
+  } catch (e) { console.warn("push token", e); }
+}
+async function removePushToken() {
+  try {
+    const snap = await S.db.doc(P.push()).get();
+    if (!snap.exists) return;
+    const cur = JSON.parse(JSON.stringify(snap.data().devices || {}));
+    delete cur[S.device];
+    await save(P.push(), () => ({ devices: cur }));
+    S.pushSaved = null;
+  } catch {}
+}
+function setupPush() {
+  if (native("pushAvailable") !== true) return;
+  if (S.settings.notify === false) return removePushToken();
+  const t = native("pushToken");
+  if (t) savePushToken(t);
+}
+window.veilPushToken = t => { S.pushSaved = null; savePushToken(t); };
+window.veilNotifyState = st => { if (st === "on") { setupPush(); toast("Notifications are on"); } else if (!$("sheet").hidden) settingsSheet(); };
+function maybeAskNotify() {
+  if (native("pushAvailable") !== true || S.settings.notify === false || native("notifyStatus") !== "ask") return;
+  if (!$("sheet").hidden) return setTimeout(maybeAskNotify, 5000);
+  openSheet(`<span class="mailbox" style="margin:4px 0 12px">${ico("bell")}</span><h2>Know when friends message you</h2>
+    <p class="muted">Veil can alert you to new messages, even when it's closed. Alerts only show who wrote, never what they said, and hidden chats stay silent.</p>
+    <div class="stack"><button class="btn pri" data-act="on">Turn on notifications</button><button class="btn ghost" data-act="close">Not now</button></div>`, {
+    on: () => { closeSheet(); native("askNotify"); },
+  });
+}
+// Hidden and blocked chats never notify. The phone keeps only salted hashes of these ids.
+let lastQuiet = null, lastNameFlag = null;
+function syncNative() {
+  if (!NATIVE || !S.vaultLoaded || !S.contactsLoaded) return;
+  const q = JSON.stringify([...S.hidden, ...Object.keys(S.contacts.blocked)].sort());
+  if (q !== lastQuiet) { lastQuiet = q; native("setQuiet", q); }
+  const nm = S.settings.notifyName !== false;
+  if (nm !== lastNameFlag) { lastNameFlag = nm; native("setNotifyName", nm); }
+}
+const pingT = new Map();
+function pingPeer(peer) {
+  if (!CONFIG.notifyUrl) return;
+  clearTimeout(pingT.get(peer));
+  pingT.set(peer, setTimeout(async () => {
+    pingT.delete(peer);
+    try {
+      const tok = await S.B.auth.idToken();
+      if (!tok) return;
+      await fetch(CONFIG.notifyUrl, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + tok }, body: JSON.stringify({ to: peer }) });
+    } catch {}
+  }, 1200));
+}
+function openWhenReady(id, tries = 0) {
+  if (S.pairs.has(id)) { if (!S.hidden.has(id)) openChat(id); return; }
+  if (tries < 20) setTimeout(() => openWhenReady(id, tries + 1), 500);
+}
+window.veilOpenChat = id => { if (!S.entered || !S.pairs.has(id) || S.hidden.has(id)) return false; if (!$("sheet").hidden) closeSheet(); if (S.inVault) lockVault(true); openChat(id); return true; };
 
 function wanted() {
   const out = new Set([...Object.keys(S.contacts.c), ...S.knocks]);
@@ -571,6 +647,7 @@ async function send(peer, body) {
   S.seen.add(id);
   rebuildSoon(peer);
   await flushBucket(bid, [id]);
+  if (!S.pending.has(id) && body.t === "text") pingPeer(peer);
   rebuildSoon(peer);
 }
 const knocked = new Set();
@@ -712,7 +789,7 @@ function render() {
 }
 function draw() {
   if ($("app").hidden) return;
-  drawList(); if (S.inVault) drawVault(); drawChat(); drawTitle();
+  drawList(); if (S.inVault) drawVault(); drawChat(); drawTitle(); syncNative();
 }
 function chatRows(ids, q) {
   return ids.map(id => {
@@ -917,7 +994,7 @@ window.veilBack = () => {
   return false;
 };
 window.veilPause = () => { $("shield").hidden = false; if (S.vaultOpen) lockVault(true); stopTyping(); setPresence(); };
-window.veilResume = () => { $("shield").hidden = true; if (S.open) markRead(S.open); setPresence(); };
+window.veilResume = () => { $("shield").hidden = true; if (S.open) markRead(S.open); setPresence(); if (S.entered) setupPush(); };
 
 function rowMenu(peer) {
   const hidden = S.hidden.has(peer);
@@ -1308,6 +1385,11 @@ function settingsSheet() {
   const fp = (S.fp || "").match(/.{4}/g)?.slice(0, 6).join(" ") || "";
   const ver = native("version") || "";
   const nb = Object.keys(S.contacts.blocked).length;
+  const pushOk = native("pushAvailable") === true, nst = pushOk ? native("notifyStatus") : "";
+  const notifyRows = pushOk ? `<div class="set-group">
+      ${tog(s.notify !== false && nst === "on", "notify", "Notifications", nst === "on" ? "Alerts for new messages, even when Veil is closed" : "Off in Android settings. Tap to turn on")}
+      ${tog(s.notifyName !== false, "notifyName", "Show names in alerts", "Off: alerts just say “New message”")}
+    </div>` : "";
   openSheet(`<div class="who-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span><span class="muted small">${esc(S.account?.email || "")}</span><span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
     <div class="set-group">
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
@@ -1315,6 +1397,7 @@ function settingsSheet() {
       ${tog(!!s.secure, "secure", "Block screenshots", "Also hides Veil in the recent-apps screen")}
       ${tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
+    ${notifyRows}
     <div class="set-group">
       ${row("vault", "eyeoff", "Hidden chats", "PIN-protected and invisible")}
       ${row("blocked", "x", "Blocked people", nb ? `${nb} blocked` : "")}
@@ -1334,6 +1417,14 @@ function settingsSheet() {
     receipts: () => { s.receipts = s.receipts === false; saveSettings(); S.pairs.forEach((_, id) => { if (S.chats.get(id)?.maxIn) saveState(id); }); settingsSheet(); render(); },
     online: () => { s.online = s.online === false; saveSettings(); setPresence(); settingsSheet(); },
     secure: () => { s.secure = !s.secure; saveSettings(); applySecure(); settingsSheet(); },
+    notify: () => {
+      if (nst === "ask") { closeSheet(); native("askNotify"); return; }
+      if (nst !== "on") { native("openNotifySettings"); return; }
+      s.notify = s.notify === false; saveSettings();
+      if (s.notify) { S.pushSaved = null; setupPush(); } else removePushToken();
+      settingsSheet();
+    },
+    notifyName: () => { s.notifyName = s.notifyName === false; saveSettings(); syncNative(); settingsSheet(); },
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
     vault: () => { closeSheet(); vaultSettings(); },
     blocked: blockedSheet,
@@ -1402,8 +1493,9 @@ function howSheet() {
       <div>${ico("shield")}<p><b>Impostor checks</b><span>Friends find you by verified email. Compare security codes in person; Veil warns you if a code ever changes.</span></p></div>
       <div>${ico("search")}<p><b>Hidden chats stay secret</b><span>The hidden list is encrypted too, and your PIN is never stored — only a keyed fingerprint of it.</span></p></div>
       <div>${ico("clock")}<p><b>Nothing decrypted is saved</b><span>Readable messages exist only in memory while Veil is open.</span></p></div>
+      <div>${ico("bell")}<p><b>Content-free notifications</b><span>Alerts only say who wrote. Hidden and blocked chats never alert.</span></p></div>
     </div>
-    <p class="muted small" style="margin-top:14px"><b>Current limits:</b> messages arrive while Veil is open (notifications come in a later version). Keys don't rotate per message yet. Message times and who knocked first are visible to the server. Install Veil only from its official download link.</p>
+    <p class="muted small" style="margin-top:14px"><b>Current limits:</b> keys don't rotate per message yet. Message times and who knocked first are visible to the server. Install Veil only from its official download link.</p>
     <div class="stack"><button class="btn ghost" data-act="close">Close</button></div>`);
 }
 

@@ -44,6 +44,7 @@ Where things live:
 | `web/backend-firebase.js` | Talks to Firebase (sign-in + database) |
 | `web/config.js` | Your Firebase settings and the download link |
 | `firestore.rules` | Server security rules (paste into Firebase after changing) |
+| `functions/` | The notification sender (deploy with `functions/deploy.sh`) |
 | `android/` | The Android app shell (Java WebView, icons, permissions) |
 | `.github/workflows/build-apk.yml` | The automatic APK build |
 | `tests/` | Local browser tests with a mock server |
@@ -60,6 +61,18 @@ Build locally (optional): `npm ci && npm run build`, then open `android/` in And
 
 The Firebase web config is a public identifier, not a secret. Access is controlled by `firestore.rules`.
 
+## Push notifications (one time)
+
+Alerts say who wrote, never what they wrote. Hidden and blocked chats never alert.
+
+1. Firebase console: upgrade the project to the **Blaze** plan (needed for the small server function; normal personal use stays inside the free monthly allowance) and set a **budget alert**.
+2. **Project Overview > Add app > Android**, package name `app.veil.chat`. Download `google-services.json` and put it at `android/app/google-services.json`. The next build includes notifications.
+3. Deploy the notifier: open [Google Cloud Shell](https://shell.cloud.google.com) (signed in with the same Google account) and run:
+   ```
+   git clone https://github.com/Parvez819/veil && bash veil/functions/deploy.sh
+   ```
+   Run it again whenever `functions/` changes.
+
 ## Signing key
 
 The build signs every APK with the same key so phones accept updates. It's stored as four GitHub Actions secrets: `VEIL_KEYSTORE_BASE64`, `VEIL_STORE_PASSWORD`, `VEIL_KEY_ALIAS`, `VEIL_KEY_PASSWORD`. Keep your backup copy of the key file somewhere safe. If it's lost, a new key works, but everyone has to uninstall and reinstall once.
@@ -68,7 +81,7 @@ The build signs every APK with the same key so phones accept updates. It's store
 
 - The server sees: ciphertext, public keys, opaque stream tags, display names, timestamps, and who first contacted whom.
 - Decrypted messages exist only in memory while the app is open; app data is excluded from Android backups.
-- Messages arrive while Veil is open; push notifications are planned.
+- Notifications are content-free pushes via Firebase Cloud Messaging; the notifier sees who messaged whom, never what.
 - Keys don't rotate per message yet (forward secrecy, as in Signal's Double Ratchet, is planned).
 - Only install Veil from your own release link: anyone who changes the code could change how it behaves.
 
@@ -76,4 +89,3 @@ The build signs every APK with the same key so phones accept updates. It's store
 
 - Phase 2: encrypted photo and file sharing
 - Phase 3: voice and video calls (WebRTC with a TURN server)
-- Push notifications (Firebase Cloud Messaging)

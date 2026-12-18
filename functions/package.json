@@ -1,0 +1,12 @@
+{
+  "name": "veil-notify",
+  "private": true,
+  "description": "Sends Veil push notifications. Never sees message content.",
+  "type": "module",
+  "main": "index.js",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@google-cloud/functions-framework": "5.0.5",
+    "firebase-admin": "14.7.0"
+  }
+}

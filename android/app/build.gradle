@@ -2,6 +2,12 @@ plugins {
     id 'com.android.application'
 }
 
+// Push notifications need android/app/google-services.json (downloaded from Firebase).
+// Without it the app still builds; notifications just stay off.
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
 // Version numbers come from the GitHub build (-PveilVersionCode / -PveilVersionName).
 def vCode = Integer.parseInt((project.findProperty('veilVersionCode') ?: '1').toString())
 def vName = (project.findProperty('veilVersionName') ?: '1.0.0').toString()
@@ -42,4 +48,10 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging'
+    implementation 'androidx.core:core:1.13.1'
 }

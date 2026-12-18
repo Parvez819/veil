@@ -8,13 +8,18 @@ const BASE = "http://127.0.0.1:8766/index.html";
 const SHOTS = "/home/claude/veil-android/tests/shots"; fs.mkdirSync(SHOTS, { recursive: true });
 const t0 = Date.now(); const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
 const errors = [];
-const nativeMock = () => { window.__native = { shared: [], secure: [], opened: [] }; window.VeilNative = {
+const nativeMock = () => { window.__native = { shared: [], secure: [], opened: [], quiet: [] }; window.VeilNative = {
   share: t => { window.__native.shared.push(t); return true; }, setSecure: b => { window.__native.secure.push(b); return true; },
-  openUrl: u => { window.__native.opened.push(u); return true; }, copy: () => true, version: () => "1.0.7", setBadge: () => true }; };
+  openUrl: u => { window.__native.opened.push(u); return true; }, copy: () => true, version: () => "1.0.7", setBadge: () => true,
+  pushAvailable: () => true, pushToken: () => "fcm-token-" + sessionStorage.getItem("mock:uid"), notifyStatus: () => "on", askNotify: () => "on",
+  openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; }, setNotifyName: () => true,
+  clearNotifications: () => true, takeOpen: () => "" }; };
 
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
 await ctx.addInitScript(nativeMock);
+const pings = [];
+await ctx.route("https://notify.test/**", async r => { const q = r.request(); pings.push({ auth: q.headers()["authorization"], body: q.postDataJSON() }); await r.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true,"sent":1}', headers: { "Access-Control-Allow-Origin": "*" } }); });
 const shot = (p, n) => p.screenshot({ path: `${SHOTS}/${n}.png` });
 const pin = async (p, d) => { for (const c of d) await p.click(`#sheet .key[data-k="${c}"]`); };
 async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); await p.goto(BASE); return p; }
@@ -60,6 +65,13 @@ await A.click("#add-go");
 await A.waitForSelector("#composer:not([hidden])", { timeout: 10000 });
 await A.fill("#draft", "Hey Rohan! Installed Veil from the link 🎉"); await A.click("#send");
 log("aanya added rohan by email and sent");
+
+// push: Aanya's phone registered for alerts, and the send pinged the notifier for Rohan
+await A.waitForTimeout(1600);
+const pushDoc = await A.evaluate(() => { const k = Object.keys(localStorage).find(k => /^mdb:data\/users\/[^/]+\/push$/.test(k)); return k ? JSON.parse(localStorage.getItem(k)) : null; });
+assert.ok(pushDoc && Object.values(pushDoc.devices).some(d => d.t.startsWith("fcm-token-")), "push token saved");
+assert.ok(pings.length >= 1 && /^Bearer mock-token-/.test(pings[0].auth) && typeof pings[0].body.to === "string", "notify ping sent");
+log("push token saved + notification ping sent");
 
 // Rohan: message request
 await B.waitForSelector("#list .row[data-peer] .badge", { timeout: 15000 });
@@ -113,7 +125,9 @@ await B.waitForSelector("#vault:not([hidden])");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true);
 await B.click("#vault-lock");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false);
-log("hidden chat + screenshot blocking while vault open");
+const quiet = await B.evaluate(() => window.__native.quiet.at(-1));
+assert.equal(quiet.length, 1, "hidden chat is on the phone's quiet list");
+log("hidden chat + screenshot blocking while vault open + hidden chat silenced");
 
 // block: Aanya blocks Rohan -> his new messages don't reach her
 if (await A.isVisible("#scrim")) await A.click("#scrim");

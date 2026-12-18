@@ -9,8 +9,10 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.res.Configuration;
 import android.net.Uri;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -20,7 +22,15 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.core.app.NotificationManagerCompat;
+
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.messaging.FirebaseMessaging;
+
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
+import java.lang.ref.WeakReference;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
@@ -35,6 +45,10 @@ public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String START = "https://" + HOST + "/www/index.html";
     private WebView web;
+    static volatile boolean foreground = false;
+    private static WeakReference<MainActivity> current = new WeakReference<>(null);
+    private volatile String pendingOpen = null;
+    private static final int REQ_NOTIFY = 7;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -80,6 +94,70 @@ public class MainActivity extends Activity {
 
         if (state != null) web.restoreState(state);
         if (web.getUrl() == null) web.loadUrl(START);
+
+        current = new WeakReference<>(this);
+        Notify.ensureChannel(this);
+        fetchPushToken();
+        takeOpenExtra(getIntent());
+    }
+
+    // ---- push notifications ----
+
+    private boolean pushReady() {
+        try { return !FirebaseApp.getApps(this).isEmpty(); } catch (Throwable t) { return false; }
+    }
+
+    private void fetchPushToken() {
+        if (!pushReady()) return;
+        try {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(t -> {
+                if (t.isSuccessful() && t.getResult() != null) {
+                    Notify.prefs(this).edit().putString("token", t.getResult()).apply();
+                    deliverToken(t.getResult());
+                }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    static void deliverToken(String token) {
+        MainActivity a = current.get();
+        if (a == null || a.web == null) return;
+        a.runOnUiThread(() -> a.web.evaluateJavascript("window.veilPushToken && window.veilPushToken(" + JSONObject.quote(token) + ")", null));
+    }
+
+    private String notifyState() {
+        boolean on = NotificationManagerCompat.from(this).areNotificationsEnabled();
+        if (on) return "on";
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+                && !Notify.prefs(this).getBoolean("asked", false)) return "ask";
+        return "off";
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code != REQ_NOTIFY) return;
+        final String st = notifyState();
+        web.evaluateJavascript("window.veilNotifyState && window.veilNotifyState('" + st + "')", null);
+        if ("on".equals(st)) fetchPushToken();
+    }
+
+    private void takeOpenExtra(Intent i) {
+        if (i == null) return;
+        String from = i.getStringExtra("from");
+        i.removeExtra("from");
+        if (from != null && from.matches("[A-Za-z0-9]{1,128}")) pendingOpen = from;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        takeOpenExtra(intent);
+        if (pendingOpen != null) {
+            String f = pendingOpen;
+            web.evaluateJavascript("(window.veilOpenChat && window.veilOpenChat('" + f + "')) ? 1 : 0", v -> { if ("1".equals(v)) pendingOpen = null; });
+        }
     }
 
     private static final Map<String, String> MIME = new HashMap<>();
@@ -108,7 +186,7 @@ public class MainActivity extends Activity {
             if (mime.equals("text/html")) {
                 h.put("Content-Security-Policy",
                         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
-                        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; frame-src 'none'; object-src 'none'; base-uri 'none'");
+                        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.cloudfunctions.net https://*.run.app; frame-src 'none'; object-src 'none'; base-uri 'none'");
             }
             r.setResponseHeaders(h);
             return r;
@@ -180,7 +258,71 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean setBadge(int n) {
-            return true; // launcher badges arrive with notifications in a later version
+            return true;
+        }
+
+        @JavascriptInterface
+        public String pushToken() {
+            return pushReady() ? Notify.prefs(MainActivity.this).getString("token", "") : "";
+        }
+
+        @JavascriptInterface
+        public boolean pushAvailable() {
+            return pushReady();
+        }
+
+        @JavascriptInterface
+        public String notifyStatus() {
+            return notifyState();
+        }
+
+        /** Shows Android's notification permission prompt once (Android 13+). */
+        @JavascriptInterface
+        public String askNotify() {
+            String st = notifyState();
+            if ("ask".equals(st) && Build.VERSION.SDK_INT >= 33) {
+                Notify.prefs(MainActivity.this).edit().putBoolean("asked", true).apply();
+                runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY));
+            }
+            return st;
+        }
+
+        @JavascriptInterface
+        public boolean openNotifySettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    startActivity(i);
+                } catch (Exception ignored) { }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setQuiet(String json) {
+            Notify.setQuiet(MainActivity.this, json);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setNotifyName(boolean show) {
+            Notify.prefs(MainActivity.this).edit().putBoolean("showName", show).apply();
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean clearNotifications() {
+            Notify.clearAll(MainActivity.this);
+            return true;
+        }
+
+        /** The chat a tapped notification asked to open, once. */
+        @JavascriptInterface
+        public String takeOpen() {
+            String f = pendingOpen;
+            pendingOpen = null;
+            return f == null ? "" : f;
         }
     }
 
@@ -193,6 +335,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        foreground = false;
         web.evaluateJavascript("window.veilPause && window.veilPause()", null);
         super.onPause();
     }
@@ -200,6 +343,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        foreground = true;
+        current = new WeakReference<>(this);
+        Notify.clearAll(this);
         web.evaluateJavascript("window.veilResume && window.veilResume()", null);
     }
 

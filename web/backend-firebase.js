@@ -90,6 +90,7 @@ export function createBackend(config) {
     reset: email => sendPasswordResetEmail(auth, email),
     signOut: () => signOut(auth),
     async setName(name) { if (auth.currentUser) await updateProfile(auth.currentUser, { displayName: name }); },
+    idToken: () => (auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null)),
   };
 
   // Display names live in people/{uid}; email -> uid lookups in lookup/{email}.

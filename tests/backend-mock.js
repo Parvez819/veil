@@ -39,6 +39,7 @@ export function createMockBackend() {
     async reset() {},
     async signOut() { setUid(null); },
     async setName() {},
+    idToken: async () => (uid ? "mock-token-" + uid : null),
   };
 
   // ---- rules (mirror firestore.rules)
