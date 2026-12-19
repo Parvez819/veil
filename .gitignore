@@ -9,3 +9,4 @@ android/app/src/main/assets/www/
 *.jks
 *.keystore
 .DS_Store
+.superpowers/
