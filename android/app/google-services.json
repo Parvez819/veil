@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "665031021289",
+    "project_id": "veil-2246e",
+    "storage_bucket": "veil-2246e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:665031021289:android:85ab0d3bd15b9c5b875678",
+        "android_client_info": {
+          "package_name": "app.veil.chat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDAUpTaUymfBvbXn1gJzskW4hcy8_gfPyY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
