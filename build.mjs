@@ -15,7 +15,7 @@ await build({
   bundle: true, format: "iife", target: ["chrome90"], minify: !test,
   outfile: path.join(out, "app.bundle.js"), legalComments: "none", logLevel: "warning",
 });
-for (const f of ["index.html", "fonts.css"]) fs.copyFileSync(path.join("web", f), path.join(out, f));
+for (const f of ["index.html", "fonts.css", "sudoku.css"]) fs.copyFileSync(path.join("web", f), path.join(out, f));
 const fonts = {
   "geist-400.woff2": "@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2",
   "geist-500.woff2": "@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2",
