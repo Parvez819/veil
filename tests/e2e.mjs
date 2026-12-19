@@ -129,6 +129,42 @@ const quiet = await B.evaluate(() => window.__native.quiet.at(-1));
 assert.equal(quiet.length, 1, "hidden chat is on the phone's quiet list");
 log("hidden chat + screenshot blocking while vault open + hidden chat silenced");
 
+// minimizing from inside a hidden chat locks it and returns to the main list
+await B.fill("#search-pin", "1357"); await B.waitForSelector("#vault:not([hidden])");
+await B.click("#vault-list .row[data-peer]"); await B.waitForSelector("#chat-top:not([hidden])");
+await B.evaluate(() => window.veilPause());
+assert.ok(await B.isHidden("#vault"), "vault locked on minimize");
+assert.ok(await B.isHidden("#chat-top"), "hidden chat closed on minimize");
+assert.ok(await B.isVisible("#list"), "back on the main chat list");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "screenshots still blocked while away");
+await B.evaluate(() => window.veilResume());
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false);
+assert.ok(await B.isHidden("#shield"));
+assert.equal(await B.$("#list .row[data-peer]"), null, "hidden chat still invisible after coming back");
+log("minimize locks hidden chats and returns to the main screen");
+
+// wrong PIN on the logo opens a playable Tic-Tac-Toe instead of an error
+await B.dispatchEvent("#brand", "pointerdown"); await B.waitForTimeout(800); await B.dispatchEvent("#brand", "pointerup");
+await B.waitForSelector("#sheet .keys");
+assert.match(await B.textContent("#sheet h2"), /Enter PIN/);
+for (const d of "2222") await B.click(`#sheet .key[data-k="${d}"]`);
+await B.waitForSelector("#ttt:not([hidden])");
+assert.ok(await B.isHidden("#sheet"), "PIN pad closed");
+await B.click("#ttt-board .cell:not([disabled])");
+await B.waitForFunction(() => document.querySelectorAll("#ttt-board .mo").length >= 1 && document.querySelectorAll("#ttt-board .mx").length >= 1, null, { polling: 100, timeout: 5000 });
+await B.waitForTimeout(300); await shot(B, "s09-decoy-game");
+assert.equal(await B.evaluate(() => window.veilBack()), true);
+assert.ok(await B.isHidden("#ttt"), "back button closes the game");
+// the real PIN still works, and the owner sees the failed attempt
+await B.dispatchEvent("#brand", "pointerdown"); await B.waitForTimeout(800); await B.dispatchEvent("#brand", "pointerup");
+await B.waitForSelector("#sheet .keys");
+for (const d of "1357") await B.click(`#sheet .key[data-k="${d}"]`);
+await B.waitForSelector("#vault:not([hidden])");
+await B.waitForTimeout(1100);
+assert.match(await B.textContent("#vault-alert"), /1 failed attempt/);
+await B.click("#vault-lock");
+log("wrong PIN opens a decoy game; real PIN opens hidden chats with an intruder alert");
+
 // block: Aanya blocks Rohan -> his new messages don't reach her
 if (await A.isVisible("#scrim")) await A.click("#scrim");
 await A.click("#list .row[data-peer]");

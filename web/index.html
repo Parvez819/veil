@@ -376,6 +376,35 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 #shield{position:fixed;inset:0;z-index:60;background:var(--bg);display:grid;place-items:center}
 #shield .mark{opacity:.9}
 </style>
+<style>
+.ttt{position:fixed;inset:0;z-index:25;display:flex;flex-direction:column;align-items:center;gap:18px;padding:max(14px,env(safe-area-inset-top)) 20px max(28px,env(safe-area-inset-bottom));background:var(--bg);overflow-y:auto}
+.ttt-top{width:100%;max-width:440px;display:flex;align-items:center;justify-content:space-between}
+.ttt-top h2{font:italic 400 34px/1 var(--serif);margin:0}
+.ttt-score{width:100%;max-width:440px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ttt-score div{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:10px 6px;text-align:center}
+.ttt-score b{display:block;font:600 28px/1.1 var(--sans)}
+.ttt-score span{font-size:13px;color:var(--muted)}
+.ttt-msg{font-weight:600;font-size:18px;min-height:27px;margin:4px 0 0}
+.ttt-board{width:min(88vw,380px);aspect-ratio:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:10px;border-radius:28px;background:var(--raise)}
+.cell{background:var(--panel);border-radius:18px;display:grid;place-items:center;transition:transform .12s,background .25s;min-height:44px}
+.cell:active{transform:scale(.96)}
+.cell[disabled]{cursor:default}
+.cell.win{background:var(--soft)}
+.cell svg{width:62%;height:62%;fill:none;stroke-width:5;stroke-linecap:round}
+.mx{stroke:var(--ink)}.mo{stroke:var(--accent)}
+.new .mx path{stroke-dasharray:60;stroke-dashoffset:60;animation:draw .32s ease-out forwards}
+.new .mo circle{stroke-dasharray:70;stroke-dashoffset:70;animation:draw .38s ease-out forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+.ttt .btn{max-width:380px}
+</style>
+<section id="ttt" class="ttt" hidden aria-label="Tic Tac Toe">
+  <header class="ttt-top"><button class="ibtn" id="ttt-x" aria-label="Close game"><svg class="i"><use href="#i-x"/></svg></button><h2>Tic Tac Toe</h2><span style="width:44px"></span></header>
+  <div class="ttt-score"><div><b id="ttt-you">0</b><span>You · X</span></div><div><b id="ttt-draw">0</b><span>Draws</span></div><div><b id="ttt-ai">0</b><span>Phone · O</span></div></div>
+  <p class="ttt-msg" id="ttt-msg" role="status">Your turn</p>
+  <div class="ttt-board" id="ttt-board"></div>
+  <button class="btn ink" id="ttt-new">New game</button>
+</section>
+
 <div id="scrim" hidden></div>
 <div id="sheet" class="sheet" role="dialog" aria-modal="true" hidden></div>
 <div id="shield" hidden><div class="mark">Veil<i></i></div></div>

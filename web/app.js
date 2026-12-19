@@ -970,11 +970,13 @@ $("reply-x").onclick = () => { S.reply = null; render(); };
 let sheetActs = {}, sheetClose = null;
 function openSheet(html, acts = {}, onClose = null) {
   const prev = sheetClose; sheetClose = null; prev && prev();
+  S.sheetVault = false;
   const sh = $("sheet"); sh.innerHTML = html; sheetActs = acts; sheetClose = onClose;
   sh.hidden = false; $("scrim").hidden = false;
   setTimeout(() => sh.querySelector("[autofocus]")?.focus(), 60);
   return sh;
 }
+function vaultSheet(...a) { const sh = openSheet(...a); S.sheetVault = true; return sh; }
 function closeSheet() { $("sheet").hidden = true; $("scrim").hidden = true; $("sheet").innerHTML = ""; const f = sheetClose; sheetClose = null; sheetActs = {}; f && f(); }
 $("scrim").onclick = closeSheet;
 $("sheet").addEventListener("click", e => {
@@ -987,14 +989,28 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("sheet").hidden)
 
 // Android back button: close the top-most thing; returns false when there's nothing to close.
 window.veilBack = () => {
+  if (S.inGame) { closeGame(); return true; }
   if (!$("sheet").hidden) { closeSheet(); return true; }
   if (S.open) { closeChat(); return true; }
   if (S.inVault) { lockVault(); return true; }
   if (!$("auth").hidden) { show("welcome"); return true; }
   return false;
 };
-window.veilPause = () => { $("shield").hidden = false; if (S.vaultOpen) lockVault(true); stopTyping(); setPresence(); };
-window.veilResume = () => { $("shield").hidden = true; if (S.open) markRead(S.open); setPresence(); if (S.entered) setupPush(); };
+// Minimizing Veil locks hidden chats at once and returns to the main chat list.
+window.veilPause = () => {
+  $("shield").hidden = false;
+  if (S.sheetVault && !$("sheet").hidden) closeSheet();
+  if (S.vaultOpen || S.inVault) lockVault(true, true);
+  else if (S.open && S.hidden.has(S.open)) closeChat();
+  if (S.inGame) closeGame();
+  const q = $("search-pin"); if (q && q.value) { q.value = ""; q.blur(); render(); }
+  stopTyping(); setPresence();
+};
+window.veilResume = () => {
+  if (S.vaultOpen || S.inVault) lockVault(true, true); // safety net if a pause was missed
+  applySecure();
+  $("shield").hidden = true; if (S.open) markRead(S.open); setPresence(); if (S.entered) setupPush();
+};
 
 function rowMenu(peer) {
   const hidden = S.hidden.has(peer);
@@ -1168,6 +1184,7 @@ function pinPad(o) {
   const locked = () => o.guard && S.guard.until && Date.now() < S.guard.until;
   const cooldown = () => {
     clearTimeout(cdT);
+    if (o.game) return; // the game pad never reveals a lockout
     if (!locked()) { sh.querySelectorAll(".key").forEach(k => k.disabled = false); msg(""); return; }
     sh.querySelectorAll(".key[data-k]").forEach(k => k.disabled = true);
     const s = Math.ceil((S.guard.until - Date.now()) / 1000);
@@ -1175,20 +1192,23 @@ function pinPad(o) {
     cdT = setTimeout(cooldown, 1000);
   };
   const press = async k => {
-    if (busy || locked()) return;
+    if (busy || (!o.game && locked())) return;
     if (k === "del") { pin = pin.slice(0, -1); dots(); return; }
     if (pin.length >= 4) return;
     pin += k; dots();
     if (pin.length < 4) return;
     busy = true;
+    // Wrong PIN (or any PIN during a lockout) quietly opens a game instead of an error.
+    if (o.game && locked()) { pin = ""; await failAttempt(); closeSheet(); openGame(); return; }
     const res = await o.check(pin);
     if (res) { const p = pin; pin = ""; closeSheet(); o.ok(res, p); return; }
+    if (o.game) { pin = ""; await failAttempt(); closeSheet(); openGame(); return; }
     busy = false;
     shake("pd"); pin = ""; setTimeout(dots, 300);
     if (o.guard) { await failAttempt(); cooldown(); if (!locked()) msg("Wrong PIN", true); }
     else msg(o.badMsg || "Wrong PIN", true);
   };
-  const sh = openSheet(html, {
+  const sh = vaultSheet(html, {
     k: el => press(el.dataset.k),
     forgot: () => { closeSheet(); forgotPin(); },
   }, () => { removeEventListener("keydown", kb); clearTimeout(cdT); });
@@ -1206,9 +1226,10 @@ async function failAttempt() {
 const checkReal = async pin => (await V.checkPin(S.keys.acctKey, pin, S.vault)) === "real" ? "real" : null;
 const checkAny = pin => V.checkPin(S.keys.acctKey, pin, S.vault);
 
+const gameOn = () => S.settings.pinGame !== false;
 function openVaultPad() {
   if (!S.vault?.ver) return setupVault();
-  pinPad({ title: "Hidden chats", sub: "Enter your PIN", guard: true, forgot: true, check: checkAny, ok: r => openVault(r) });
+  pinPad({ title: "Enter PIN", guard: true, forgot: !gameOn(), game: gameOn(), check: checkAny, ok: r => openVault(r) });
 }
 function openVault(mode) {
   S.vaultOpen = mode; S.inVault = true; S.lastAct = Date.now(); applySecure();
@@ -1225,10 +1246,10 @@ function openVault(mode) {
   drawVault();
   if (S.open && !S.hidden.has(S.open)) closeChat();
 }
-function lockVault(quiet) {
+function lockVault(quiet, keepSecure) {
   const wasOpen = S.vaultOpen;
   S.vaultOpen = null; S.inVault = false; $("vault").hidden = true; $("vault-list").innerHTML = ""; $("vault-list")._h = "";
-  applySecure();
+  if (!keepSecure) applySecure(); // when minimizing, screenshot blocking stays on until Veil is back
   if (S.open && S.hidden.has(S.open)) closeChat();
   if (wasOpen && !quiet) toast("Hidden chats locked");
   render();
@@ -1279,12 +1300,13 @@ async function doUnhide(peer) {
   render(); toast(`${nameOf(peer)} is back in your chat list`);
 }
 function setupVault(pendingPeer) {
-  openSheet(`<h2>Hidden chats</h2><p class="muted">Keep conversations out of sight. They vanish from your list, search and alerts until you enter a secret PIN.</p>
+  vaultSheet(`<h2>Hidden chats</h2><p class="muted">Keep conversations out of sight. They vanish from your list, search and alerts until you enter a secret PIN.</p>
     <div class="facts">
       <div>${ico("search")}<p><b>Open them secretly</b><span>Type your 4-digit PIN into the search bar, or press and hold the Veil logo.</span></p></div>
       <div>${ico("lock")}<p><b>They lock themselves</b><span>When you leave, switch apps, or after 90 seconds idle. Screenshots are blocked while they're open.</span></p></div>
       <div>${ico("shield")}<p><b>A decoy if you're pressured</b><span>Add a second PIN that opens an empty space instead.</span></p></div>
       <div>${ico("alert")}<p><b>Intruder alerts</b><span>See failed attempts next time you open them.</span></p></div>
+      <div>${ico("x")}<p><b>Wrong PIN? It's just a game</b><span>A wrong PIN on the logo opens Tic-Tac-Toe, so nobody learns what's really there.</span></p></div>
     </div>
     <div class="stack"><button class="btn pri" data-act="go">Choose a PIN</button><button class="btn ghost" data-act="close">Not now</button></div>`, {
     go: () => choosePin({ title: "Choose a 4-digit PIN", onSet: async pin => {
@@ -1305,7 +1327,7 @@ function choosePin({ title, onSet, avoid }) {
   } });
 }
 function decoyOffer(realPin, isNew) {
-  openSheet(`<h2>${isNew ? "PIN set. Add a decoy?" : "Decoy PIN"}</h2>
+  vaultSheet(`<h2>${isNew ? "PIN set. Add a decoy?" : "Decoy PIN"}</h2>
     <p class="muted">If someone forces you to open hidden chats, enter the decoy PIN instead. It opens a hidden space that looks real but is empty. Your real hidden chats stay invisible, and failed attempts are still logged for you.</p>
     <div class="stack"><button class="btn pri" data-act="set">Set a decoy PIN</button><button class="btn ghost" data-act="skip">${isNew ? "Not now" : "Close"}</button></div>`, {
     set: () => choosePin({ title: "Choose a decoy PIN", avoid: realPin, onSet: async pin => {
@@ -1317,23 +1339,28 @@ function decoyOffer(realPin, isNew) {
   });
 }
 function vaultReady() {
-  openSheet(`<h2>Hidden chats are ready</h2>
+  vaultSheet(`<h2>Hidden chats are ready</h2>
     <p class="muted">To hide a chat, press and hold it in your list. To find hidden chats again:</p>
     <div class="facts"><div>${ico("search")}<p><b>Type your PIN in search</b><span>Nothing else will show that hidden chats exist.</span></p></div>
-    <div>${ico("eyeoff")}<p><b>Or press and hold the Veil logo</b><span>Opens the PIN pad.</span></p></div></div>
+    <div>${ico("eyeoff")}<p><b>Or press and hold the Veil logo</b><span>Opens the PIN pad. A wrong PIN there opens a Tic-Tac-Toe game instead.</span></p></div></div>
     <div class="stack"><button class="btn pri" data-act="close">Got it</button></div>`);
 }
 function vaultSettings() {
   if (!S.vault?.ver) return setupVault();
-  pinPad({ title: "Hidden chats settings", sub: "Enter your PIN", guard: true, forgot: true, check: checkReal, ok: (_, pin) => {
-    openSheet(`<h2>Hidden chats</h2>
+  pinPad({ title: "Enter PIN", guard: true, forgot: !gameOn(), game: gameOn(), check: checkReal, ok: (_, pin) => vaultMenu(pin) });
+}
+function vaultMenu(pin) {
+  {
+    vaultSheet(`<h2>Hidden chats</h2>
       <div class="acts-list" style="margin-top:10px">
         <button class="act" data-act="open">${ico("eyeoff")}<span>Open hidden chats</span></button>
+        <button class="act" data-act="game">${ico("x")}<span>Wrong PIN opens a game<small>${gameOn() ? "On: wrong PINs, and any PIN during a lockout, show Tic-Tac-Toe" : "Off: wrong PINs show an error"}</small></span></button>
         <button class="act" data-act="change">${ico("key")}<span>Change PIN</span></button>
         <button class="act" data-act="decoy">${ico("shield")}<span>Decoy PIN<small>Opens an empty space if you're pressured</small></span></button>
         <button class="act red" data-act="off">${ico("trash")}<span>Turn off hidden chats<small>All hidden chats return to your list</small></span></button>
       </div>`, {
       open: () => { closeSheet(); openVault("real"); },
+      game: () => { S.settings.pinGame = !gameOn(); saveSettings(); vaultMenu(pin); },
       change: () => choosePin({ title: "Choose a new PIN", onSet: async np => {
         const salt = V.b64e(V.rand(16));
         S.vault = { ...S.vault, salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier() };
@@ -1347,10 +1374,10 @@ function vaultSettings() {
         S.vault = null; S.hidden = new Set(); lockVault(true); toast("Hidden chats turned off");
       },
     });
-  } });
+  }
 }
 function forgotPin() {
-  openSheet(`<h2>Forgot your PIN?</h2><p class="muted">Confirm it's you with your recovery passcode, then choose a new PIN. Your hidden chats stay hidden.</p>
+  vaultSheet(`<h2>Forgot your PIN?</h2><p class="muted">Confirm it's you with your recovery passcode, then choose a new PIN. Your hidden chats stay hidden.</p>
     <form class="stack" id="fp-form" novalidate><input class="field" id="passcode-fp" type="password" placeholder="Recovery passcode" autocomplete="current-password" autofocus><p class="err" id="fp-err"></p>
     <button class="btn pri" type="submit">Continue</button></form>`, {});
   $("fp-form").onsubmit = async e => {
@@ -1375,6 +1402,69 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") window.veilPause();
   else window.veilResume();
 });
+
+// ---------------- decoy game ----------------
+// A real, playable Tic-Tac-Toe. Wrong PINs land here, so an intruder just finds a game.
+const G = { b: Array(9).fill(""), over: false, busy: false, last: -1, aiFirst: false, score: { you: 0, ai: 0, draw: 0 } };
+const LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+function winner(b) {
+  for (const l of LINES) if (b[l[0]] && b[l[0]] === b[l[1]] && b[l[0]] === b[l[2]]) return { p: b[l[0]], l };
+  return b.every(Boolean) ? { p: "draw", l: [] } : null;
+}
+function minimax(b, turn) {
+  const w = winner(b);
+  if (w) return w.p === "O" ? 1 : w.p === "X" ? -1 : 0;
+  let best = turn === "O" ? -2 : 2;
+  for (let i = 0; i < 9; i++) if (!b[i]) {
+    b[i] = turn; const v = minimax(b, turn === "O" ? "X" : "O"); b[i] = "";
+    best = turn === "O" ? Math.max(best, v) : Math.min(best, v);
+  }
+  return best;
+}
+function aiMove() {
+  const free = G.b.map((v, i) => (v ? -1 : i)).filter(i => i >= 0);
+  if (Math.random() < 0.3) return free[Math.floor(Math.random() * free.length)]; // beatable now and then
+  let pick = free[0], score = -2;
+  for (const i of free) { G.b[i] = "O"; const v = minimax(G.b, "X"); G.b[i] = ""; if (v > score) { score = v; pick = i; } }
+  return pick;
+}
+const markSvg = p => (p === "X" ? `<svg viewBox="0 0 40 40" class="mx"><path d="M11 11L29 29M29 11L11 29"/></svg>` : p === "O" ? `<svg viewBox="0 0 40 40" class="mo"><circle cx="20" cy="20" r="11"/></svg>` : "");
+function drawGame(line = []) {
+  $("ttt-board").innerHTML = G.b.map((p, i) => `<button class="cell ${line.includes(i) ? "win" : ""} ${i === G.last ? "new" : ""}" data-i="${i}" aria-label="${p ? p : "Empty square " + (i + 1)}" ${p || G.over || G.busy ? "disabled" : ""}>${markSvg(p)}</button>`).join("");
+  $("ttt-you").textContent = G.score.you; $("ttt-ai").textContent = G.score.ai; $("ttt-draw").textContent = G.score.draw;
+}
+function gameEnded() {
+  const w = winner(G.b); if (!w) return false;
+  G.over = true;
+  if (w.p === "X") { G.score.you++; $("ttt-msg").textContent = "You win!"; }
+  else if (w.p === "O") { G.score.ai++; $("ttt-msg").textContent = "Phone wins this one"; }
+  else { G.score.draw++; $("ttt-msg").textContent = "It's a draw"; }
+  drawGame(w.l); return true;
+}
+function phoneTurn() {
+  G.busy = true; $("ttt-msg").textContent = "Phone is thinking…"; drawGame();
+  setTimeout(() => {
+    if (!S.inGame) return;
+    const i = aiMove(); G.b[i] = "O"; G.last = i; G.busy = false;
+    if (!gameEnded()) { $("ttt-msg").textContent = "Your turn"; drawGame(); }
+  }, 420);
+}
+function newGame() {
+  G.b = Array(9).fill(""); G.over = false; G.busy = false; G.last = -1;
+  $("ttt-msg").textContent = "Your turn"; drawGame();
+  if (G.aiFirst) phoneTurn();
+  G.aiFirst = !G.aiFirst;
+}
+function openGame() { $("ttt").hidden = false; S.inGame = true; newGame(); }
+function closeGame() { $("ttt").hidden = true; S.inGame = false; G.busy = false; }
+$("ttt-board").addEventListener("click", e => {
+  const c = e.target.closest(".cell"); if (!c || G.over || G.busy) return;
+  const i = Number(c.dataset.i); if (G.b[i]) return;
+  G.b[i] = "X"; G.last = i;
+  if (!gameEnded()) phoneTurn();
+});
+$("ttt-new").onclick = newGame;
+$("ttt-x").onclick = closeGame;
 
 // ---------------- settings ----------------
 
