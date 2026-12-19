@@ -12,5 +12,5 @@ export default {
   // Sends "new message" push alerts (deployed from functions/ with deploy.sh).
   notifyUrl: "https://asia-south1-veil-2246e.cloudfunctions.net/notify",
   // Where friends download the latest APK (GitHub Releases).
-  downloadUrl: "https://github.com/Parvez819/veil/releases/latest/download/veil.apk",
+  downloadUrl: "https://github.com/Parvez819/veil/releases/latest/download/Sudoku.apk",
 };

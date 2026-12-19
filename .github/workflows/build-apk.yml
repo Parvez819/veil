@@ -1,6 +1,6 @@
 # Builds a signed Veil APK on every change to main and publishes it as the
 # latest GitHub Release, so this link always gives the newest version:
-#   https://github.com/<owner>/<repo>/releases/latest/download/veil.apk
+#   https://github.com/<owner>/<repo>/releases/latest/download/Sudoku.apk  (veil.apk also works)
 name: Build Veil APK
 
 on:
@@ -62,8 +62,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk veil.apk
-          gh release create "v1.0.${{ github.run_number }}" veil.apk \
-            --title "Veil 1.0.${{ github.run_number }}" \
-            --notes "Download veil.apk below and open it on your Android phone to install or update. Built from ${GITHUB_SHA::7}." \
+          cp android/app/build/outputs/apk/release/app-release.apk Sudoku.apk
+          cp Sudoku.apk veil.apk   # same file under the old name, so old download links keep working
+          gh release create "v1.0.${{ github.run_number }}" Sudoku.apk veil.apk \
+            --title "Sudoku 1.0.${{ github.run_number }}" \
+            --notes "Download Sudoku.apk below and open it on your Android phone to install or update. Built from ${GITHUB_SHA::7}." \
             --latest

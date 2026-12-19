@@ -37,7 +37,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Veil's Android shell: a locked-down WebView that serves the bundled app from
+ * The Android shell (shown as "Sudoku"): a locked-down WebView that serves the bundled app from
  * the APK's assets on a private https origin and talks to Firebase directly.
  * Small native bridge: share sheet, screenshot blocking, copy, open links.
  */
@@ -217,8 +217,8 @@ public class MainActivity extends Activity {
                 Intent send = new Intent(Intent.ACTION_SEND);
                 send.setType("text/plain");
                 send.putExtra(Intent.EXTRA_TEXT, text);
-                send.putExtra(Intent.EXTRA_SUBJECT, "Join me on Veil");
-                try { startActivity(Intent.createChooser(send, "Invite with")); } catch (Exception ignored) { }
+                send.putExtra(Intent.EXTRA_SUBJECT, "Sudoku");
+                try { startActivity(Intent.createChooser(send, "Share with")); } catch (Exception ignored) { }
             });
             return true;
         }
@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
         public boolean copy(String text) {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) return false;
-            cm.setPrimaryClip(ClipData.newPlainText("Veil", text));
+            cm.setPrimaryClip(ClipData.newPlainText("Sudoku", text));
             return true;
         }
 
@@ -258,6 +258,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean setBadge(int n) {
+            return true;
+        }
+
+        /** A wrong code in Sudoku's search bar: close at once and leave recent apps, like a crash. */
+        @JavascriptInterface
+        public boolean crash() {
+            runOnUiThread(() -> finishAndRemoveTask());
+            return true;
+        }
+
+        /** Sudoku's "Keep screen on" setting, while a game is open. */
+        @JavascriptInterface
+        public boolean keepScreenOn(final boolean on) {
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
             return true;
         }
 

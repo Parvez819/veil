@@ -1,8 +1,18 @@
-# Veil
+# Veil (shows as "Sudoku")
 
-A private, end-to-end encrypted messenger for Android. Messages are encrypted on the phone before they're sent; the server (your own Firebase project) only ever stores scrambled text.
+A private, end-to-end encrypted messenger for Android that looks and works like an ordinary Sudoku game. Messages are encrypted on the phone before they're sent; the server (your own Firebase project) only ever stores scrambled text.
 
-**Download the latest app:** `https://github.com/Parvez819/veil/releases/latest/download/veil.apk`
+**Download the latest app:** `https://github.com/Parvez819/veil/releases/latest/download/Sudoku.apk` (the old `veil.apk` link still works)
+
+## The Sudoku cover
+
+- On the phone the app is called **Sudoku**, with a Sudoku icon, and it opens as a full Sudoku game: 6 levels, notes, undo, hints, mistakes, daily puzzles with monthly trophies, statistics and settings.
+- **To open your messages:** press and hold the Sudoku logo (top left) for about a second. A plain search bar appears. Type your 6-digit secret code. Anything else typed there (or pressing Enter) closes the app as if it had crashed.
+- 5 wrong codes within 10 minutes lock the door for 10 minutes, even for the right code. Wrong tries are counted and shown inside messages the next time you open them.
+- Leaving the app always returns it to Sudoku. Inside messages, tapping the logo goes back to Sudoku; pressing and holding it opens hidden chats.
+- New-message alerts say "Your daily puzzle is ready" and never show a name.
+- The first time the app runs on a phone, it opens straight to sign-up / sign-in, then asks you to choose the 6-digit code (change it later in messages Settings). The code is stored only on the phone, as a salted hash.
+- **Forgot the code?** Clear the app's storage (Android Settings → Apps → Sudoku → Storage → Clear storage), open it, sign in again with your email, password and recovery passcode, and choose a new code. Your chats come back.
 
 ## What it does
 
@@ -11,17 +21,17 @@ A private, end-to-end encrypted messenger for Android. Messages are encrypted on
 - **Find friends by verified email**, with message requests from people who aren't in your contacts, and blocking
 - **Disappearing messages** (5 minutes to 7 days) and **delete for everyone**
 - **Security codes** to verify contacts, with a warning if a contact's code changes
-- **Hidden chats** behind a secret 4-digit PIN (typed into search, or press and hold the Veil logo). They lock when you leave the app or after 90 seconds idle. A decoy PIN opens its own separate space, wrong PINs on the logo open a Tic-Tac-Toe game, and you get intruder alerts and lockouts
+- **Hidden chats** behind a secret 4-digit PIN (typed into the messages search, or press and hold the logo inside messages). They lock when you leave the app or after 90 seconds idle. A decoy PIN opens its own separate space, wrong PINs on the logo open a Tic-Tac-Toe game, and you get intruder alerts and lockouts
 - **Screenshot blocking** (always on while hidden chats are open; optional everywhere)
 - **Recovery passcode**: your private key is backed up encrypted with a passcode only you know, so you can move to a new phone
 
 ## Install it on a phone
 
 1. Open the download link above on an Android phone.
-2. Tap the downloaded `veil.apk`. If Android asks, allow installing apps from your browser or file manager.
+2. Tap the downloaded `Sudoku.apk`. If Android asks, allow installing apps from your browser or file manager.
 3. Open Veil, create an account, verify your email, and set a recovery passcode.
 
-To update, download and install the new `veil.apk` the same way; your account and chats stay.
+To update, download and install the new `Sudoku.apk` the same way; your account and chats stay.
 
 ## Invite people
 
@@ -63,7 +73,7 @@ The Firebase web config is a public identifier, not a secret. Access is controll
 
 ## Push notifications (one time)
 
-Alerts say who wrote, never what they wrote. Hidden and blocked chats never alert.
+Alerts look like a Sudoku reminder ("Your daily puzzle is ready"): no names, no message text. Hidden and blocked chats never alert.
 
 1. Firebase console: upgrade the project to the **Blaze** plan (needed for the small server function; normal personal use stays inside the free monthly allowance) and set a **budget alert**.
 2. **Project Overview > Add app > Android**, package name `app.veil.chat`. Download `google-services.json` and put it at `android/app/google-services.json`. The next build includes notifications.

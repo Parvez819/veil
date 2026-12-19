@@ -5,21 +5,16 @@ const require = createRequire(import.meta.url);
 const sharp = require("/opt/npm-tools/node_modules/sharp");
 
 // 108x108 adaptive-icon canvas; artwork stays inside the 66px safe zone (21..87).
+// A Sudoku grid on paper, one red square, two digits: reads as an ordinary puzzle app.
 const art = `
-  <defs>
-    <linearGradient id="v" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF6A4D"/><stop offset="1" stop-color="#D92E1C"/></linearGradient>
-    <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF7A5C" stop-opacity="0"/><stop offset="1" stop-color="#FF7A5C" stop-opacity=".6"/></linearGradient>
-    <clipPath id="c"><path d="M38 33h32a11 11 0 0 1 11 11v16a11 11 0 0 1-11 11H48l-10 9 2-9h-2a11 11 0 0 1-11-11V44a11 11 0 0 1 11-11z"/></clipPath>
-  </defs>
-  <path d="M38 33h32a11 11 0 0 1 11 11v16a11 11 0 0 1-11 11H48l-10 9 2-9h-2a11 11 0 0 1-11-11V44a11 11 0 0 1 11-11z" fill="#F3F0F4"/>
-  <g clip-path="url(#c)">
-    <rect x="35" y="44" width="30" height="4" rx="2" fill="#141117" opacity=".55"/>
-    <rect x="35" y="53" width="36" height="4" rx="2" fill="#141117" opacity=".3"/>
-    <path d="M50 30c10 14 12 30 6 46h40V30z" fill="url(#w)"/>
-    <path d="M60 30c8 14 9 31 2 46h34V30z" fill="url(#v)"/>
-  </g>`;
+  <rect x="31" y="31" width="46" height="46" rx="8" fill="#FFFFFF" stroke="#141117" stroke-width="2.6"/>
+  <path d="M46.3 31v46M61.7 31v46M31 46.3h46M31 61.7h46" stroke="#141117" stroke-width="1.6"/>
+  <rect x="63.4" y="32.8" width="11.8" height="11.8" rx="2.6" fill="#E23B26"/>
+  <text x="38.65" y="43.4" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#141117">5</text>
+  <text x="54" y="58.8" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#2B59C3">9</text>
+  <text x="69.35" y="74.2" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#141117">3</text>`;
 const fg =`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">${art}</svg>`;
-const full = shape => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">${shape === "round" ? '<circle cx="54" cy="54" r="36" fill="#141117"/>' : '<rect x="18" y="18" width="72" height="72" rx="16" fill="#141117"/>'}${art}</svg>`;
+const full = shape => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">${shape === "round" ? '<circle cx="54" cy="54" r="36" fill="#F6F5F4"/>' : '<rect x="18" y="18" width="72" height="72" rx="16" fill="#F6F5F4"/>'}${art}</svg>`;
 const D = { mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4 };
 const res = "android/app/src/main/res";
 for (const [d, k] of Object.entries(D)) {

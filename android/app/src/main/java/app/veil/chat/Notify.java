@@ -19,12 +19,15 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Notification helper. Pushes only ever say "new message from <name>"; content stays
- * end-to-end encrypted. Hidden and blocked chats are kept on a "quiet" list that is
- * stored only as salted hashes on this phone, so they never produce a notification.
+ * Notification helper. The app presents itself as Sudoku, so a new message only ever shows
+ * "Your daily puzzle is ready": no names, no counts, nothing about messages. Content stays
+ * end-to-end encrypted. Hidden and blocked chats are kept on a "quiet" list that is stored
+ * only as salted hashes on this phone, so they never produce a notification.
  */
 final class Notify {
     static final String CHANNEL = "messages";
+    static final String TITLE = "Your daily puzzle is ready";
+    static final String TEXT = "Keep your streak going.";
     private static final String PREFS = "veil_native";
 
     private Notify() { }
@@ -36,9 +39,10 @@ final class Notify {
     static void ensureChannel(Context c) {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = c.getSystemService(NotificationManager.class);
-        if (nm == null || nm.getNotificationChannel(CHANNEL) != null) return;
-        NotificationChannel ch = new NotificationChannel(CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH);
-        ch.setDescription("New messages from your contacts");
+        if (nm == null) return;
+        // Creating it again with the same id renames an existing channel (older installs called it "Messages").
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "Daily puzzles", NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription("Reminders when a new puzzle is ready");
         ch.enableVibration(true);
         ch.setShowBadge(true);
         ch.setLockscreenVisibility(android.app.Notification.VISIBILITY_PRIVATE);
@@ -91,44 +95,32 @@ final class Notify {
         ensureChannel(c);
         NotificationManagerCompat nm = NotificationManagerCompat.from(c);
         if (!nm.areNotificationsEnabled()) return;
-        SharedPreferences p = prefs(c);
-        boolean showName = p.getBoolean("showName", true);
-        String tag = showName ? "c_" + hash(c, from).substring(0, 16) : "c_all";
-        int count = p.getInt(tag, 0) + 1;
-        p.edit().putInt(tag, count).apply();
-
-        String title = showName && name != null && !name.trim().isEmpty() ? name.trim() : "Veil";
-        String text = count > 1 ? count + " new messages" : "New message";
 
         Intent open = new Intent(c, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if (showName) open.putExtra("from", from);
-        PendingIntent pi = PendingIntent.getActivity(c, tag.hashCode(), open,
+        PendingIntent pi = PendingIntent.getActivity(c, 1, open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-        // What the lock screen shows when the phone is locked and private content is hidden.
         android.app.Notification publicVersion = new NotificationCompat.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_veil)
-                .setContentTitle("Veil")
-                .setContentText("New message")
+                .setContentTitle(TITLE)
+                .setContentText(TEXT)
                 .setColor(0xFFE23B26)
                 .build();
 
         NotificationCompat.Builder b = new NotificationCompat.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_veil)
                 .setColor(0xFFE23B26)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setNumber(count)
+                .setContentTitle(TITLE)
+                .setContentText(TEXT)
                 .setAutoCancel(true)
-                .setOnlyAlertOnce(false)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
                 .setContentIntent(pi);
         try {
-            nm.notify(tag, 1, b.build());
+            nm.notify("daily", 1, b.build());
         } catch (SecurityException ignored) {
             // Notification permission was turned off.
         }

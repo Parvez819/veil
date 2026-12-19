@@ -7,7 +7,7 @@
 
     <!-- allowBackup=false: encryption keys on the phone never go into device or cloud backups. -->
     <application
-        android:label="Veil"
+        android:label="Sudoku"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Veil"
