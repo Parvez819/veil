@@ -75,3 +75,125 @@ test("daily puzzle is the same all day, and its level follows the weekday", () =
   assert.equal(dailyLevel("2026-12-25"), "hard");   // Friday
   assert.equal(dailyPuzzle("2026-12-20").level, "expert");
 });
+
+// ---------------- game rules ----------------
+import { Game } from "../web/sudoku/game.js";
+
+const P = "000308710050970000701502030510000400070009000690004008007400002430000060125036000";
+const S = "249368715356971824781542639512783496874629153693154278967415382438297561125836947";
+const fresh = () => Game.create({ level: "medium", puzzle: P, solution: S });
+const firstBlank = g => g.values.findIndex((v, i) => !g.given[i] && !v);
+const wrongDigit = i => (+S[i] % 9) + 1;
+
+test("a correct number scores and a wrong one counts a mistake and stays flagged", () => {
+  const g = fresh(), i = firstBlank(g);
+  g.select(i);
+  assert.equal(g.input(wrongDigit(i)), "wrong");
+  assert.equal(g.mistakes, 1);
+  assert.ok(g.wrong(i));
+  assert.equal(g.input(+S[i]), "placed");
+  assert.equal(g.score, 100); // 50 x Medium (2)
+  assert.ok(!g.wrong(i));
+});
+
+test("three mistakes end the game, and a second chance works only once", () => {
+  const g = fresh(), i = firstBlank(g);
+  g.select(i);
+  for (let k = 0; k < 3; k++) { g.values[i] = 0; g.input(wrongDigit(i)); }
+  assert.equal(g.mistakes, 3);
+  assert.ok(g.lost);
+  assert.equal(g.input(+S[i]), "ignored");
+  assert.equal(g.useSecondChance(), true);
+  assert.equal(g.lost, false);
+  assert.equal(g.mistakes, 2);
+  g.values[i] = 0; g.input(wrongDigit(i));
+  assert.ok(g.lost);
+  assert.equal(g.useSecondChance(), false);
+});
+
+test("with mistake checking off, wrong numbers count nothing", () => {
+  const g = fresh(), i = firstBlank(g);
+  g.select(i);
+  for (let k = 0; k < 4; k++) { g.values[i] = 0; g.input(wrongDigit(i), { checkMistakes: false }); }
+  assert.equal(g.mistakes, 0);
+  assert.equal(g.lost, false);
+});
+
+test("notes toggle, and a correct number clears that digit from notes in the same row, column and box", () => {
+  const g = fresh(), a = firstBlank(g);
+  const b = g.values.findIndex((v, i) => i !== a && !g.given[i] && !v && Math.floor(i / 9) === Math.floor(a / 9));
+  const d = +S[a];
+  g.select(b); g.input(d, { notesMode: true }); g.input(wrongDigit(b), { notesMode: true });
+  assert.ok(g.notes[b] & (1 << d));
+  g.input(d, { notesMode: true });
+  assert.ok(!(g.notes[b] & (1 << d)));
+  g.input(d, { notesMode: true });
+  g.select(a); g.input(d);
+  assert.ok(!(g.notes[b] & (1 << d)), "peer note cleared");
+  assert.ok(g.notes[b] & (1 << wrongDigit(b)), "other notes kept");
+  const h = fresh(); h.select(b); h.input(d, { notesMode: true }); h.select(a); h.input(d, { autoNotes: false });
+  assert.ok(h.notes[b] & (1 << d), "kept when automatic removal is off");
+});
+
+test("undo brings back numbers and notes but not mistakes, and points are not scored twice", () => {
+  const g = fresh(), i = firstBlank(g);
+  g.select(i); g.input(wrongDigit(i));
+  g.undo();
+  assert.equal(g.values[i], 0);
+  assert.equal(g.mistakes, 1);
+  g.input(+S[i]); g.undo(); g.input(+S[i]);
+  assert.equal(g.score, 100);
+});
+
+test("erase never touches the given numbers or locked correct ones", () => {
+  const g = fresh(), giv = g.given.indexOf(true), i = firstBlank(g);
+  g.select(giv); g.erase();
+  assert.equal(g.values[giv], +P[giv]);
+  g.select(i); g.input(wrongDigit(i)); g.erase();
+  assert.equal(g.values[i], 0);
+  g.input(+S[i]); g.erase();
+  assert.equal(g.values[i], +S[i]);
+});
+
+test("a hint fills the selected square, or the first unsolved one, with no points", () => {
+  const g = fresh(), i = firstBlank(g), j = g.values.findIndex((v, k) => k > i && !g.given[k] && !v);
+  g.select(j);
+  assert.equal(g.hint(), j);
+  assert.equal(g.values[j], +S[j]);
+  assert.equal(g.hints, 2);
+  g.select(g.given.indexOf(true));
+  assert.equal(g.hint(), i);
+  assert.equal(g.score, 0);
+  g.hint();
+  assert.equal(g.hints, 0);
+  assert.equal(g.hint(), -1);
+});
+
+test("filling the last square solves the puzzle and adds the time bonus", () => {
+  const g = fresh();
+  g.tick(100);
+  let last = -1;
+  for (let i = 0; i < 81; i++) if (!g.given[i]) { if (last >= 0) g.values[last] = +S[last]; last = i; }
+  g.select(last); g.input(+S[last]);
+  assert.ok(g.done && g.isSolved());
+  assert.equal(g.score, 100 + (1200 - 100));
+  g.tick(5);
+  assert.equal(g.seconds, 100, "clock stops when solved");
+});
+
+test("a saved game comes back exactly", () => {
+  const g = fresh(), i = firstBlank(g);
+  g.select(i); g.input(wrongDigit(i)); g.tick(42); g.input(3, { notesMode: true });
+  const back = Game.from(JSON.parse(JSON.stringify(g.toJSON())));
+  assert.deepEqual(back.toJSON(), g.toJSON());
+  back.undo();
+  assert.equal(back.values[i], 0);
+});
+
+test("filled counts only correct copies of a digit", () => {
+  const g = fresh(), d = 9;
+  const before = g.filled(d);
+  const i = g.values.findIndex((v, k) => !g.given[k] && !v && +S[k] === d);
+  g.select(i); g.input(d);
+  assert.equal(g.filled(d), before + 1);
+});
