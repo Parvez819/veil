@@ -52,7 +52,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 .pulse::after{content:"";position:absolute;inset:0;width:40%;background:var(--accent);border-radius:2px;animation:slide 1.1s ease-in-out infinite}
 @keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
 </style>
-<div id="boot" class="screen"><div class="col"><div class="mark">Veil<i></i></div><div class="pulse"></div><p class="muted small" id="boot-msg">Opening your encrypted space…</p></div></div>
+<div id="boot" class="screen" hidden><div class="col"><div class="mark">Veil<i></i></div><div class="pulse"></div><p class="muted small" id="boot-msg">Opening your encrypted space…</p></div></div>
 
 <div id="gate" class="screen" hidden><div class="col"><div class="mark">Veil<i></i></div><h1 id="gate-title">Veil can't open here</h1><p class="muted" id="gate-body"></p></div></div>
 
@@ -183,8 +183,8 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 #app.in-chat .side{display:none}#app.in-chat .chat{display:flex}
 @media(min-width:880px){#app{grid-template-columns:minmax(320px,380px) minmax(0,1fr)}#app .side,#app.in-chat .side{display:flex;border-right:1px solid var(--line)}#app .chat{display:flex}#chat-back{display:none}}
 .top{display:flex;align-items:center;justify-content:space-between;padding:max(14px,env(safe-area-inset-top)) 12px 6px 18px;gap:8px}
-#brand{font:italic 400 34px/1 var(--serif);display:flex;align-items:center;gap:8px;padding:4px 0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#brand i{width:9px;height:9px;border-radius:50%;background:var(--accent);transform:translateY(-9px)}
+#brand{font:400 32px/1 var(--serif);display:flex;align-items:center;gap:10px;padding:4px 0;min-height:44px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#brand svg{flex:none}
 .acts{display:flex;gap:4px}
 .ibtn{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;transition:background .15s}
 .ibtn:hover{background:var(--raise)}
@@ -213,7 +213,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 <main id="app" hidden>
   <aside class="side" id="side">
     <header class="top">
-      <button id="brand" aria-label="Veil" title="Veil">Veil<i></i></button>
+      <button id="brand" aria-label="Messages. Tap for Sudoku, hold for hidden chats"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="currentColor"/><path d="M14 7v22M22 7v22M7 14h22M7 22h22" stroke="var(--bg)" stroke-width="1.6" stroke-linecap="round"/><rect x="22.8" y="7.8" width="5.4" height="5.4" rx="1.4" fill="#E23B26"/></svg><span>Messages</span></button>
       <div class="acts">
         <button class="ibtn" id="btn-new" aria-label="New chat"><svg class="i"><use href="#i-compose"/></svg></button>
         <button class="ibtn" id="btn-settings" aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
@@ -406,6 +406,35 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
   <button class="btn ink" id="ttt-new">New game</button>
 </section>
 
+<style>
+#setcode{z-index:40}
+.sc-col{gap:14px;margin:0;flex:1}
+.sc-eye{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:16px}
+.sc-slots{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:10px}
+.sc-slots i{height:56px;border-radius:14px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);display:grid;place-items:center}
+.sc-slots i.next{box-shadow:inset 0 0 0 2px var(--ink)}
+.sc-slots i.on::after{content:"";width:12px;height:12px;border-radius:6px;background:var(--ink)}
+.sc-pad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:auto}
+.sc-key{height:60px;border-radius:16px;background:var(--panel);font-size:26px;font-weight:500;display:grid;place-items:center}
+.sc-key:active{background:var(--raise)}.sc-key.blank{background:transparent;pointer-events:none}
+</style>
+<section id="setcode" class="screen" hidden aria-labelledby="sc-title">
+  <div class="col sc-col">
+    <p class="sc-eye" id="sc-eye">Last step</p>
+    <h1 id="sc-title">Choose your secret code</h1>
+    <p class="muted">From now on this app looks and works like Sudoku. To open your messages, press and hold the Sudoku logo, then type this code into the search bar that appears.</p>
+    <p class="muted">Anything else typed there closes the app.</p>
+    <div class="sc-slots" id="sc-slots" role="img" aria-label="0 of 6 digits entered"></div>
+    <p class="err" id="sc-msg" role="alert"></p>
+    <div class="sc-pad">
+      <button class="sc-key" data-k="1">1</button><button class="sc-key" data-k="2">2</button><button class="sc-key" data-k="3">3</button>
+      <button class="sc-key" data-k="4">4</button><button class="sc-key" data-k="5">5</button><button class="sc-key" data-k="6">6</button>
+      <button class="sc-key" data-k="7">7</button><button class="sc-key" data-k="8">8</button><button class="sc-key" data-k="9">9</button>
+      <button class="sc-key blank" tabindex="-1" aria-hidden="true"></button><button class="sc-key" data-k="0">0</button><button class="sc-key" data-k="del" aria-label="Delete"><svg class="i"><use href="#i-back"/></svg></button>
+    </div>
+    <button class="link" id="sc-cancel" hidden>Cancel</button>
+  </div>
+</section>
 <div id="scrim" hidden></div>
 <div id="sheet" class="sheet" role="dialog" aria-modal="true" hidden></div>
 <div id="shield" hidden><div class="mark">Veil<i></i></div></div>

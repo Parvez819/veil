@@ -21,13 +21,31 @@ const init = () => {
   window.VeilNative = { share: () => true, setSecure: b => { window.__native.secure.push(b); return true; }, openUrl: () => true, copy: () => true,
     version: () => "1.0.7", setBadge: () => true, pushAvailable: () => true, pushToken: () => "fcm-" + sessionStorage.getItem("mock:uid"),
     notifyStatus: () => "on", askNotify: () => "on", openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; },
-    setNotifyName: () => true, clearNotifications: () => true, takeOpen: () => "" };
+    setNotifyName: () => true, clearNotifications: () => true, takeOpen: () => "", crash: () => { window.__native.crashed = (window.__native.crashed || 0) + 1; return true; }, keepScreenOn: () => true };
 };
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
 await ctx.addInitScript(init);
 await ctx.route("https://notify.test/**", r => r.fulfill({ status: 200, contentType: "application/json", body: "{}", headers: { "Access-Control-Allow-Origin": "*" } }));
 
+
+// The app now opens as Sudoku once a secret code is set: these get past it like a person would.
+const CODES = {};
+async function setCode(p, code) {
+  await p.waitForSelector("#setcode:not([hidden])", { timeout: 15000 });
+  for (const c of code + code) await p.click(`#setcode .sc-key[data-k="${c}"]`);
+  await p.waitForFunction(() => document.querySelector("#sheet:not([hidden]) h2")?.textContent.includes("all set"));
+  await p.click('#sheet [data-act="stay"]');
+  CODES[await p.evaluate(() => globalThis.__veilNS)] = code;
+}
+const isCovered = p => p.evaluate(() => document.body.classList.contains("covered"));
+async function unlock(p) {
+  if (!(await isCovered(p))) return;
+  const code = CODES[await p.evaluate(() => globalThis.__veilNS)];
+  await p.dispatchEvent("#sd-logo", "pointerdown"); await p.waitForTimeout(750); await p.dispatchEvent("#sd-logo", "pointerup");
+  await p.waitForSelector("#sd-q"); await p.fill("#sd-q", code);
+  await p.waitForFunction(() => !document.body.classList.contains("covered"), null, { timeout: 8000 });
+}
 async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); await p.goto(BASE); return p; }
 async function signUp(p, name, email, pass, code) {
   await p.waitForSelector("#welcome:not([hidden])"); await p.click("#go-create");
@@ -35,6 +53,7 @@ async function signUp(p, name, email, pass, code) {
   await p.waitForSelector("#verify:not([hidden])"); await p.evaluate(e => window.__mockVerify(e), email); await p.click("#verify-done");
   await p.waitForSelector("#create:not([hidden])"); await p.fill("#passcode-new", code); await p.fill("#passcode-confirm", code); await p.click("#create-go");
   await p.waitForSelector("#app:not([hidden])", { timeout: 30000 }).catch(async e => { console.log("stuck on:", await p.evaluate(() => [...document.querySelectorAll("body > *")].filter(e => !e.hidden && e.id).map(e => e.id + ":" + e.innerText.slice(0, 80)).join(" | "))); throw e; });
+  await setCode(p, { aanya: "482916", rohan: "731942", meera: "593817" }[email.split("@")[0]]);
   await p.waitForTimeout(1800); if (await p.isVisible("#sheet")) await p.evaluate(() => window.veilBack()); // notification prompt
 }
 async function addAndSend(p, email, text) {
@@ -61,6 +80,7 @@ const marks = p => p.evaluate(() => ({ x: document.querySelectorAll("#ttt-board 
 const guard = p => p.evaluate(() => { const v = localStorage.getItem(`mdb:data/users/${sessionStorage.getItem("mock:uid")}/guard`); return v ? JSON.parse(v) : {}; });
 const now = p => p.evaluate(() => Date.now());
 async function home(p) {
+  await unlock(p);
   await p.evaluate(() => { for (let i = 0; i < 8; i++) if (!window.veilBack()) break; });
   await p.fill("#search-pin", ""); await p.evaluate(() => document.querySelector("#search-pin").dispatchEvent(new Event("input")));
   await p.waitForTimeout(200);
@@ -136,7 +156,7 @@ await A.fill("#draft", "secret-charlie from Aanya"); await A.click("#send");
 await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("secret-charlie"), null, { timeout: 15000 }).then(() => check("reply arrives inside the hidden chat", true), () => check("reply arrives inside the hidden chat", false));
 await B.click("#chat-back"); await lockV(B); await B.waitForTimeout(300);
 check("vault closed", !(await vis(B, "#vault")));
-check("screenshots allowed again", (await lastSecure(B)) === false);
+check("messages stay screenshot-protected under the Sudoku cover", (await lastSecure(B)) === true);
 check("no hidden text left anywhere on screen", !/Aanya|secret-/.test(await bodyText(B)));
 check("hidden messages wiped from the page after locking", !(await domText(B, "#msgs")).includes("secret-"));
 
@@ -146,7 +166,7 @@ await run("4. new message to a hidden chat stays silent", async () => {
 await A.fill("#draft", "secret-delta from Aanya"); await A.click("#send");
 await B.waitForTimeout(2500);
 check("no pop-up naming Aanya", !(await domText(B, "#toast")).includes("Aanya"));
-check("app title has no unread count", (await B.title()) === "Veil", await B.title());
+check("app title has no unread count", (await B.title()) === "Sudoku", await B.title());
 check("still not in the list", !has(await names(B), "Aanya"));
 await search(B, "1357");
 check("unread badge shows inside the vault", await B.isVisible('#vault-list .row:has-text("Aanya") .badge'));
@@ -162,14 +182,14 @@ check("vault locked", !(await vis(B, "#vault")));
 check("hidden chat closed", !(await vis(B, "#chat-top")));
 check("message menu closed", !(await vis(B, "#sheet")));
 check("screenshots still blocked while away", (await lastSecure(B)) === true);
-await B.evaluate(() => window.veilResume());
-check("screenshots allowed after coming back", (await lastSecure(B)) === false);
+await B.evaluate(() => window.veilResume()); await unlock(B);
+check("messages stay screenshot-protected after coming back", (await lastSecure(B)) === true);
 check("nothing hidden visible after coming back", !/Aanya|secret-/.test(await bodyText(B)));
 
 });
 await run("6. minimize with the chat menu open in a hidden chat", async () => {
 await search(B, "1357"); await B.click('#vault-list .row:has-text("Aanya")'); await B.click("#chat-more"); await B.waitForSelector("#sheet .acts-list");
-await B.evaluate(() => window.veilPause()); await B.evaluate(() => window.veilResume());
+await B.evaluate(() => window.veilPause()); await B.evaluate(() => window.veilResume()); await unlock(B);
 check("chat menu closed", !(await vis(B, "#sheet")));
 check("nothing hidden visible", !/Aanya|secret-/.test(await bodyText(B)));
 
@@ -184,14 +204,14 @@ await home(B);
 
 });
 await run("8. minimize closes everything PIN-related", async () => {
-await holdLogo(B); await B.evaluate(() => { window.veilPause(); window.veilResume(); });
+await holdLogo(B); await B.evaluate(() => { window.veilPause(); window.veilResume(); }); await unlock(B);
 check("PIN pad closed", !(await vis(B, "#sheet")));
-await B.fill("#search-pin", "13"); await B.evaluate(() => { window.veilPause(); window.veilResume(); });
+await B.fill("#search-pin", "13"); await B.evaluate(() => { window.veilPause(); window.veilResume(); }); await unlock(B);
 check("half-typed PIN cleared from search", (await B.inputValue("#search-pin")) === "");
 await holdLogo(B); await key(B, "0000"); check("wrong PIN opened the game", await vis(B, "#ttt"));
-await B.evaluate(() => { window.veilPause(); window.veilResume(); });
+await B.evaluate(() => { window.veilPause(); window.veilResume(); }); await unlock(B);
 check("game closed", !(await vis(B, "#ttt")));
-await search(B, "2468"); await B.evaluate(() => { window.veilPause(); window.veilResume(); });
+await search(B, "2468"); await B.evaluate(() => { window.veilPause(); window.veilResume(); }); await unlock(B);
 check("decoy space locked", !(await vis(B, "#vault")));
 
 // ───────────────────────────── 9–11. decoy PIN ─────────────────────────────
@@ -304,7 +324,7 @@ check("real PIN in search works every time (7 opens in a row)", ok === 7, `${ok}
 for (const w of ["1112", "1113", "1114", "1115", "1116"]) await search(B, w);
 await search(B, "1357");
 check("after 5 wrong search guesses, search goes quiet for a while", !(await vis(B, "#vault")));
-await B.reload(); await B.waitForSelector("#app:not([hidden])", { timeout: 20000 }); await B.waitForTimeout(1500); await home(B);
+await B.reload(); await B.waitForSelector("#sudoku:not([hidden])", { timeout: 20000 }); await B.waitForTimeout(1500); await unlock(B); await B.waitForSelector("#app:not([hidden])", { timeout: 20000 }); await B.waitForTimeout(1500); await home(B);
 check("hidden chats still hidden after restarting the app", !has(await names(B), "Aanya") && has(await names(B), "Meera"));
 await search(B, "1357");
 check("restarting the app doesn't reset the search limit", !(await vis(B, "#vault")));

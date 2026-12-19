@@ -2,8 +2,10 @@
 // Storage and sign-in come from the backend (Firebase). Every message is
 // encrypted in crypto.js before it leaves this device.
 import * as V from "./crypto.js";
+import * as D from "./door.js";
 
-export function start(makeBackend, CONFIG) {
+export function start(makeBackend, CONFIG, ext = {}) {
+const SD = ext.sudoku || null; // the Sudoku app shown over the messenger once a secret code is set
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ico = (n, st = "") => `<svg class="i" ${st ? `style="${st}"` : ""}><use href="#i-${n}"/></svg>`;
@@ -28,6 +30,7 @@ const S = {
   online: new Set(), typing: new Map(), typingTag: null, typingTimer: 0, presAt: 0,
   open: null, inVault: false, vaultOpen: null, reply: null, drafts: new Map(),
   myReady: false, bootTs: Date.now(), seen: new Set(), lastAct: Date.now(), passFails: 0, passUntil: 0,
+  front: false, askNotifyLater: false,
 };
 // A chat can be hidden in the real space (S.hidden) or in the decoy space (S.dhidden), never both.
 const isHid = id => S.hidden.has(id) || S.dhidden.has(id);
@@ -145,7 +148,7 @@ const SCREENS = ["boot", "gate", "welcome", "auth", "verify", "create", "unlock"
 function show(name) { SCREENS.forEach(s => { $(s).hidden = s !== name; }); }
 function gate(title, body) { $("gate-title").textContent = title; $("gate-body").textContent = body; show("gate"); }
 let toastT = 0;
-function toast(msg, ms = 2800) { const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), ms); }
+function toast(msg, ms = 2800) { if (S.front) return; const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), ms); }
 function shake(id) { const el = $(id); if (!el) return; el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake"); }
 
 // ---------------- boot & account ----------------
@@ -394,7 +397,8 @@ async function enter(isNew) {
   refreshNames();
   render();
   setupPush();
-  const op = native("takeOpen"); if (op) openWhenReady(op);
+  const op = native("takeOpen"); if (op && !S.front) openWhenReady(op);
+  if (SD && !D.hasCode()) showSetCode(isNew ? "new" : "update");
   setTimeout(maybeAskNotify, isNew ? 2500 : 1500);
   if (isNew) setTimeout(() => toast("Your keys are ready. Tap the pencil to add a friend by email."), 500);
 }
@@ -433,10 +437,12 @@ function setupPush() {
 window.veilPushToken = t => { S.pushSaved = null; savePushToken(t); };
 window.veilNotifyState = st => { if (st === "on") { setupPush(); toast("Notifications are on"); } else if (!$("sheet").hidden) settingsSheet(); };
 function maybeAskNotify() {
+  if (S.front) { S.askNotifyLater = true; return; }
+  if (!$("setcode").hidden) return setTimeout(maybeAskNotify, 5000);
   if (native("pushAvailable") !== true || S.settings.notify === false || native("notifyStatus") !== "ask") return;
   if (!$("sheet").hidden) return setTimeout(maybeAskNotify, 5000);
   openSheet(`<span class="mailbox" style="margin:4px 0 12px">${ico("bell")}</span><h2>Know when friends message you</h2>
-    <p class="muted">Veil can alert you to new messages, even when it's closed. Alerts only show who wrote, never what they said, and hidden chats stay silent.</p>
+    <p class="muted">You'll get an alert even when the app is closed. It looks like a Sudoku reminder, “Your daily puzzle is ready”, so it never shows who wrote or what they said. Hidden chats stay silent.</p>
     <div class="stack"><button class="btn pri" data-act="on">Turn on notifications</button><button class="btn ghost" data-act="close">Not now</button></div>`, {
     on: () => { closeSheet(); native("askNotify"); },
   });
@@ -467,7 +473,7 @@ function openWhenReady(id, tries = 0) {
   if (S.pairs.has(id)) { if (!isHid(id)) openChat(id); return; }
   if (tries < 20) setTimeout(() => openWhenReady(id, tries + 1), 500);
 }
-window.veilOpenChat = id => { if (!S.entered || !S.pairs.has(id) || isHid(id)) return false; if (!$("sheet").hidden) closeSheet(); if (S.inVault) lockVault(true); openChat(id); return true; };
+window.veilOpenChat = id => { if (S.front || !S.entered || !S.pairs.has(id) || isHid(id)) return false; if (!$("sheet").hidden) closeSheet(); if (S.inVault) lockVault(true); openChat(id); return true; };
 
 function wanted() {
   const out = new Set([...Object.keys(S.contacts.c), ...S.knocks]);
@@ -609,7 +615,7 @@ function saveState(peer) {
 let readsT = 0;
 function markRead(peer) {
   const c = S.chats.get(peer); if (!c || !c.maxIn) return;
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || S.front) return;
   if (S.hidden.has(peer) && S.vaultOpen !== "real") return;
   if (S.dhidden.has(peer) && S.vaultOpen !== "decoy") return;
   if (c.maxIn > (S.reads[peer] || 0)) {
@@ -718,7 +724,7 @@ function saveContacts() { return save(P.contacts(), () => JSON.parse(JSON.string
 
 function setPresence(heartbeat) {
   if (!S.B || !S.entered) return;
-  const showMe = S.settings.online !== false && document.visibilityState === "visible";
+  const showMe = S.settings.online !== false && document.visibilityState === "visible" && !S.front;
   S.presAt = Date.now();
   S.B.presence.set({ on: showMe, ty: showMe && S.typingTag ? S.typingTag : null });
 }
@@ -743,7 +749,9 @@ function typingNow() {
 function stopTyping() { clearTimeout(S.typingTimer); if (S.typingTag) { S.typingTag = null; setPresence(); } }
 
 // Screenshots & app-switcher previews are blocked while hidden chats are open, or always if chosen.
-function applySecure() { native("setSecure", !!(S.settings.secure || S.vaultOpen)); }
+// With the Sudoku cover on, messages are always screenshot-protected: Android snapshots the screen for
+// recent apps the moment the app is left, before Sudoku can be drawn, and that snapshot must never show chats.
+function applySecure() { native("setSecure", !!(S.settings.secure || S.vaultOpen || (coverOn() && !S.front))); }
 
 // ---------------- formatting ----------------
 
@@ -840,9 +848,9 @@ function drawVault() {
   if (el._h !== html) { el.innerHTML = html; el._h = html; }
 }
 function drawTitle() {
-  let n = 0; for (const id of S.pairs.keys()) if (!isHid(id)) n += unreadOf(id);
-  document.title = n ? `(${n}) Veil` : "Veil";
-  native("setBadge", n);
+  // The app presents itself as Sudoku: no unread counts in the title or on the launcher icon.
+  document.title = "Sudoku";
+  native("setBadge", 0);
 }
 
 let lastChatHtml = "", lastChatPeer = null;
@@ -994,6 +1002,8 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("sheet").hidden)
 
 // Android back button: close the top-most thing; returns false when there's nothing to close.
 window.veilBack = () => {
+  if (S.front) return SD.back();
+  if (!$("setcode").hidden) { if (SC.mode === "change") $("setcode").hidden = true; return true; }
   if (S.inGame) { closeGame(); return true; }
   if (!$("sheet").hidden) { closeSheet(); return true; }
   if (S.open) { closeChat(); return true; }
@@ -1003,6 +1013,8 @@ window.veilBack = () => {
 };
 // Minimizing Veil locks hidden chats at once and returns to the main chat list.
 window.veilPause = () => {
+  SD?.pause();
+  if (coverOn()) return frontOn(true); // leaving the app always returns to Sudoku
   $("shield").hidden = false;
   if (S.sheetVault && !$("sheet").hidden) closeSheet();
   if (S.vaultOpen || S.inVault) lockVault(true, true);
@@ -1014,7 +1026,7 @@ window.veilPause = () => {
 window.veilResume = () => {
   if (S.vaultOpen || S.inVault) lockVault(true, true); // safety net if a pause was missed
   applySecure();
-  $("shield").hidden = true; if (S.open) markRead(S.open); setPresence(); if (S.entered) setupPush();
+  $("shield").hidden = true; if (S.open && !S.front) markRead(S.open); setPresence(); if (S.entered) setupPush();
 };
 
 function rowMenu(peer) {
@@ -1102,7 +1114,7 @@ async function verifySheet(peer) {
 // ---------------- contacts, requests, blocking, invites ----------------
 
 function invite() {
-  const text = `Let's chat privately on Veil — end-to-end encrypted messaging.\n\nGet the Android app: ${CONFIG.downloadUrl}\n\nThen add me with my email: ${S.account?.email || ""}`;
+  const text = `Here's the app I told you about: ${CONFIG.downloadUrl}\n\nInstall it, open it and create your account, then add me with my email: ${S.account?.email || ""}`;
   if (native("share", text) !== undefined) return;
   if (navigator.share) { navigator.share({ text }).catch(() => {}); return; }
   copyText(text, "Invite copied. Paste it into any chat app.");
@@ -1286,10 +1298,12 @@ $("search-pin").addEventListener("input", async e => {
   if ($("search-pin").value.trim() === v) { $("search-pin").value = ""; $("search-pin").blur(); render(); openVault(r); }
 });
 {
-  let t = 0;
+  // Tap: back to Sudoku. Press and hold: hidden chats.
+  let t = 0, held = false;
   const b = $("brand");
-  b.addEventListener("pointerdown", () => { clearTimeout(t); t = setTimeout(() => { navigator.vibrate?.(15); openVaultPad(); }, 650); });
+  b.addEventListener("pointerdown", () => { clearTimeout(t); held = false; t = setTimeout(() => { held = true; navigator.vibrate?.(15); openVaultPad(); }, 650); });
   ["pointerup", "pointerleave", "pointercancel"].forEach(ev => b.addEventListener(ev, () => clearTimeout(t)));
+  b.addEventListener("click", () => { if (held) { held = false; return; } if (coverOn()) frontOn(); });
   b.addEventListener("contextmenu", e => e.preventDefault());
 }
 
@@ -1516,8 +1530,7 @@ function settingsSheet() {
   const nb = Object.keys(S.contacts.blocked).length;
   const pushOk = native("pushAvailable") === true, nst = pushOk ? native("notifyStatus") : "";
   const notifyRows = pushOk ? `<div class="set-group">
-      ${tog(s.notify !== false && nst === "on", "notify", "Notifications", nst === "on" ? "Alerts for new messages, even when Veil is closed" : "Off in Android settings. Tap to turn on")}
-      ${tog(s.notifyName !== false, "notifyName", "Show names in alerts", "Off: alerts just say “New message”")}
+      ${tog(s.notify !== false && nst === "on", "notify", "Notifications", nst === "on" ? "New messages show as “Your daily puzzle is ready”" : "Off in Android settings. Tap to turn on")}
     </div>` : "";
   openSheet(`<div class="who-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span><span class="muted small">${esc(S.account?.email || "")}</span><span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
     <div class="set-group">
@@ -1528,6 +1541,7 @@ function settingsSheet() {
     </div>
     ${notifyRows}
     <div class="set-group">
+      ${SD ? row("code", "lock", "Secret code", "The code you type in Sudoku's search bar") : ""}
       ${row("vault", "eyeoff", "Hidden chats", "PIN-protected and invisible")}
       ${row("blocked", "x", "Blocked people", nb ? `${nb} blocked` : "")}
       ${row("name", "user", "Change your name")}
@@ -1555,6 +1569,7 @@ function settingsSheet() {
     },
     notifyName: () => { s.notifyName = s.notifyName === false; saveSettings(); syncNative(); settingsSheet(); },
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
+    code: () => { closeSheet(); showSetCode("change"); },
     vault: () => { closeSheet(); vaultSettings(); },
     blocked: blockedSheet,
     name: nameSheet,
@@ -1622,11 +1637,90 @@ function howSheet() {
       <div>${ico("shield")}<p><b>Impostor checks</b><span>Friends find you by verified email. Compare security codes in person; Veil warns you if a code ever changes.</span></p></div>
       <div>${ico("search")}<p><b>Hidden chats stay secret</b><span>The hidden list is encrypted too, and your PIN is never stored — only a keyed fingerprint of it.</span></p></div>
       <div>${ico("clock")}<p><b>Nothing decrypted is saved</b><span>Readable messages exist only in memory while Veil is open.</span></p></div>
-      <div>${ico("bell")}<p><b>Content-free notifications</b><span>Alerts only say who wrote. Hidden and blocked chats never alert.</span></p></div>
+      <div>${ico("bell")}<p><b>Alerts that give nothing away</b><span>A new message shows as a Sudoku reminder, never a name or text. Hidden and blocked chats never alert.</span></p></div>
     </div>
     <p class="muted small" style="margin-top:14px"><b>Current limits:</b> keys don't rotate per message yet. Message times and who knocked first are visible to the server. Install Veil only from its official download link.</p>
     <div class="stack"><button class="btn ghost" data-act="close">Close</button></div>`);
 }
+
+// ---------------- Sudoku cover ----------------
+// Once a secret code exists on this phone, the app opens as Sudoku and returns to it whenever it's left.
+// The messenger keeps running underneath, but counts as unseen and stays silent until the door opens.
+const coverOn = () => !!SD && D.hasCode();
+function frontOn(pausing = false) {
+  if (!SD) return;
+  S.front = true;
+  if (!$("sheet").hidden) closeSheet();
+  if (S.inGame) closeGame();
+  if (S.vaultOpen || S.inVault) lockVault(true, true);
+  if (S.open) closeChat();
+  $("setcode").hidden = true;
+  const q = $("search-pin"); if (q && q.value) { q.value = ""; q.blur(); render(); }
+  $("toast").classList.remove("on");
+  stopTyping(); setPresence();
+  document.body.classList.add("covered");
+  SD.show();
+  if (!pausing) applySecure(); // when leaving the app, protection stays on until it comes back
+}
+function frontOff() {
+  S.front = false;
+  document.body.classList.remove("covered");
+  SD.hide();
+  applySecure(); setPresence(); render();
+  const n = D.takeFails();
+  if (n) toast(`${n} failed attempt${n === 1 ? "" : "s"} to open since last time`, 4500);
+  if (S.askNotifyLater) { S.askNotifyLater = false; setTimeout(maybeAskNotify, 1200); }
+}
+// Called by Sudoku's search bar. A wrong code closes the app as if it crashed: no message, ever.
+window.__veilDoor = async text => {
+  if (!S.front) return;
+  if ((await D.check(text)) === "open") return frontOff();
+  if (native("crash") !== true) location.reload();
+};
+
+const SC = { mode: "new", first: null, cur: "", busy: false };
+function showSetCode(mode) {
+  Object.assign(SC, { mode, first: null, cur: "", busy: false });
+  $("sc-eye").textContent = mode === "new" ? "Last step" : mode === "change" ? "Change code" : "Before you continue";
+  $("sc-cancel").hidden = mode !== "change";
+  $("sc-msg").textContent = "";
+  scTitle(); scDraw();
+  $("setcode").hidden = false;
+}
+function scTitle() { $("sc-title").textContent = SC.first ? "Enter it again" : SC.mode === "change" ? "Choose a new secret code" : "Choose your secret code"; }
+function scDraw() {
+  $("sc-slots").innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < SC.cur.length ? "on" : i === SC.cur.length ? "next" : ""}"></i>`).join("");
+  $("sc-slots").setAttribute("aria-label", `${SC.cur.length} of 6 digits entered`);
+}
+async function scKey(k) {
+  if (SC.busy) return;
+  if (k === "del") { SC.cur = SC.cur.slice(0, -1); return scDraw(); }
+  if (!/^\d$/.test(k) || SC.cur.length >= 6) return;
+  SC.cur += k; scDraw();
+  if (SC.cur.length < 6) return;
+  const c = SC.cur; SC.cur = "";
+  if (!SC.first) {
+    if (D.isWeakCode(c)) { $("sc-msg").textContent = "Pick a less obvious code"; shake("sc-slots"); return scDraw(); }
+    SC.first = c; $("sc-msg").textContent = ""; scTitle(); return scDraw();
+  }
+  if (c !== SC.first) { SC.first = null; scTitle(); scDraw(); $("sc-msg").textContent = "That didn't match. Try again."; return shake("sc-slots"); }
+  SC.busy = true;
+  const ok = await D.setCode(c);
+  SC.busy = false;
+  if (!ok) { SC.first = null; scTitle(); scDraw(); $("sc-msg").textContent = "Couldn't save the code. Try again."; return; }
+  $("setcode").hidden = true;
+  if (SC.mode === "change") return toast("Secret code changed");
+  openSheet(`<h2>You're all set</h2>
+    <p class="muted">From now on this app opens as Sudoku. To get back to your messages, press and hold the Sudoku logo, then type your code into the search bar that appears. Anything else typed there closes the app.</p>
+    <div class="stack"><button class="btn ink" data-act="sudoku">Go to Sudoku</button><button class="btn ghost" data-act="stay">Stay here</button></div>`, {
+    sudoku: () => { closeSheet(); frontOn(); },
+    stay: () => closeSheet(),
+  });
+}
+$("setcode").addEventListener("click", e => { const b = e.target.closest(".sc-key"); if (b) scKey(b.dataset.k); });
+$("sc-cancel").onclick = () => { $("setcode").hidden = true; };
+// The loading screen names the messenger, so it starts hidden and only shows when there is no cover.
+if (coverOn()) { S.front = true; document.body.classList.add("covered"); SD.show(); } else $("boot").hidden = false;
 
 // ---------------- go ----------------
 try { boot(); } catch (e) { console.error(e); gate("Something went wrong", "Veil hit an unexpected error while starting. Close it and open it again."); }

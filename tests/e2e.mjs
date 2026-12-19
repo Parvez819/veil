@@ -13,7 +13,7 @@ const nativeMock = () => { window.__native = { shared: [], secure: [], opened: [
   openUrl: u => { window.__native.opened.push(u); return true; }, copy: () => true, version: () => "1.0.7", setBadge: () => true,
   pushAvailable: () => true, pushToken: () => "fcm-token-" + sessionStorage.getItem("mock:uid"), notifyStatus: () => "on", askNotify: () => "on",
   openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; }, setNotifyName: () => true,
-  clearNotifications: () => true, takeOpen: () => "" }; };
+  clearNotifications: () => true, takeOpen: () => "", crash: () => { window.__native.crashed = (window.__native.crashed || 0) + 1; return true; }, keepScreenOn: () => true }; };
 
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -22,6 +22,24 @@ const pings = [];
 await ctx.route("https://notify.test/**", async r => { const q = r.request(); pings.push({ auth: q.headers()["authorization"], body: q.postDataJSON() }); await r.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true,"sent":1}', headers: { "Access-Control-Allow-Origin": "*" } }); });
 const shot = (p, n) => p.screenshot({ path: `${SHOTS}/${n}.png` });
 const pin = async (p, d) => { for (const c of d) await p.click(`#sheet .key[data-k="${c}"]`); };
+
+// The app now opens as Sudoku once a secret code is set: these get past it like a person would.
+const CODES = {};
+async function setCode(p, code) {
+  await p.waitForSelector("#setcode:not([hidden])", { timeout: 15000 });
+  for (const c of code + code) await p.click(`#setcode .sc-key[data-k="${c}"]`);
+  await p.waitForFunction(() => document.querySelector("#sheet:not([hidden]) h2")?.textContent.includes("all set"));
+  await p.click('#sheet [data-act="stay"]');
+  CODES[await p.evaluate(() => globalThis.__veilNS)] = code;
+}
+const isCovered = p => p.evaluate(() => document.body.classList.contains("covered"));
+async function unlock(p) {
+  if (!(await isCovered(p))) return;
+  const code = CODES[await p.evaluate(() => globalThis.__veilNS)];
+  await p.dispatchEvent("#sd-logo", "pointerdown"); await p.waitForTimeout(750); await p.dispatchEvent("#sd-logo", "pointerup");
+  await p.waitForSelector("#sd-q"); await p.fill("#sd-q", code);
+  await p.waitForFunction(() => !document.body.classList.contains("covered"), null, { timeout: 8000 });
+}
 async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); await p.goto(BASE); return p; }
 async function signUp(p, name, email, pass, code, shots) {
   await p.waitForSelector("#welcome:not([hidden])");
@@ -40,6 +58,7 @@ async function signUp(p, name, email, pass, code, shots) {
   await p.fill("#passcode-new", code); await p.fill("#passcode-confirm", code);
   await p.click("#create-go");
   await p.waitForSelector("#app:not([hidden])", { timeout: 20000 });
+  await setCode(p, email.startsWith("aanya") ? "482916" : "731942");
 }
 
 const A = await open("aanya");
@@ -124,7 +143,7 @@ await B.fill("#search-pin", "1357");
 await B.waitForSelector("#vault:not([hidden])");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true);
 await B.click("#vault-lock");
-assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false);
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "messages stay screenshot-protected under the Sudoku cover");
 const quiet = await B.evaluate(() => window.__native.quiet.at(-1));
 assert.equal(quiet.length, 1, "hidden chat is on the phone's quiet list");
 log("hidden chat + screenshot blocking while vault open + hidden chat silenced");
@@ -133,12 +152,15 @@ log("hidden chat + screenshot blocking while vault open + hidden chat silenced")
 await B.fill("#search-pin", "1357"); await B.waitForSelector("#vault:not([hidden])");
 await B.click("#vault-list .row[data-peer]"); await B.waitForSelector("#chat-top:not([hidden])");
 await B.evaluate(() => window.veilPause());
-assert.ok(await B.isHidden("#vault"), "vault locked on minimize");
-assert.ok(await B.isHidden("#chat-top"), "hidden chat closed on minimize");
-assert.ok(await B.isVisible("#list"), "back on the main chat list");
+assert.ok(await B.evaluate(() => document.getElementById("vault").hidden), "vault locked on minimize");
+assert.ok(await B.waitForFunction(() => !document.getElementById("app").classList.contains("in-chat") && !document.querySelector("#msgs").textContent.trim(), null, { timeout: 3000 }).then(() => true, () => false), "hidden chat closed on minimize");
+assert.ok(await isCovered(B), "Sudoku covers the messenger");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "screenshots still blocked while away");
 await B.evaluate(() => window.veilResume());
-assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false);
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "Sudoku itself can be screenshotted");
+await unlock(B);
+assert.ok(await B.isVisible("#list"), "back on the main chat list after the code");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "messages are screenshot-protected under the cover");
 assert.ok(await B.isHidden("#shield"));
 assert.equal(await B.$("#list .row[data-peer]"), null, "hidden chat still invisible after coming back");
 log("minimize locks hidden chats and returns to the main screen");
@@ -181,6 +203,8 @@ log("unblock restores the chat");
 
 // sign out + sign back in on the same phone: needs password and passcode, history decrypts
 await A.evaluate(() => window.veilBack()); await A.click("#btn-settings"); await A.click('#sheet [data-act="signout"]'); await A.click('#sheet [data-act="go"]');
+await A.waitForFunction(() => !document.getElementById("welcome").hidden || document.body.classList.contains("covered"), null, { timeout: 15000 });
+await unlock(A);
 await A.waitForSelector("#welcome:not([hidden])", { timeout: 15000 });
 await A.click("#go-signin"); await A.fill("#auth-email", "aanya@example.com"); await A.fill("#auth-pass", "wrong-pass"); await A.click("#auth-go");
 await A.waitForFunction(() => document.querySelector("#auth-err").textContent.includes("wrong"));

@@ -1,5 +1,7 @@
 /* Sudoku: the screens people see. Scoped to #sudoku so it never touches the messenger. */
 #sudoku{position:fixed;inset:0;z-index:1000}
+/* While Sudoku shows, nothing of the messenger can be seen, read aloud or focused. */
+body.covered>*:not(#sudoku){visibility:hidden!important}
 .sd{--bg:#F6F5F4;--panel:#FFFFFF;--raise:#EFEDEE;--ink:#141117;--muted:#67626D;--line:rgba(20,17,23,.08);--accent:#E23B26;--red:#D3301B;--blue:#2B59C3;
   --peer:#F0EEF0;--same:#DEE5F6;--sel:#C7D5F6;--wrongbg:#FBE5E1;--thin:#E2DEE2;--thick:#141117;--track:#DAD6DA;--deep:#141117;--deep2:#221E27;
   position:absolute;inset:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Geist",ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;
