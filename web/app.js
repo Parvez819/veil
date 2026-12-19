@@ -21,14 +21,16 @@ const PALETTE = ["#E23B26", "#1D4ED8", "#0F766E", "#C2410C", "#0E7490", "#BE185D
 const S = {
   B: null, db: null, me: null, account: null, device: null, readonly: false, entered: false,
   backup: null, myProfile: null, keys: null, fp: null,
-  settings: {}, vault: null, hidden: new Set(), guard: {}, reads: {},
+  settings: {}, vault: null, hidden: new Set(), dhidden: new Set(), guard: {}, reads: {},
   contacts: { c: {}, blocked: {} }, knocks: new Set(), profSubs: new Map(), presSubs: new Map(), pres: {},
   pairs: new Map(), peerDocs: new Map(), myDocs: new Map(), local: new Map(), myState: new Map(),
   chats: new Map(), dec: new Map(), pending: new Map(), names: {},
   online: new Set(), typing: new Map(), typingTag: null, typingTimer: 0, presAt: 0,
   open: null, inVault: false, vaultOpen: null, reply: null, drafts: new Map(),
-  myReady: false, bootTs: Date.now(), seen: new Set(), lastAct: Date.now(), spin: [], passFails: 0, passUntil: 0,
+  myReady: false, bootTs: Date.now(), seen: new Set(), lastAct: Date.now(), passFails: 0, passUntil: 0,
 };
+// A chat can be hidden in the real space (S.hidden) or in the decoy space (S.dhidden), never both.
+const isHid = id => S.hidden.has(id) || S.dhidden.has(id);
 let resolveMine; const mineReady = new Promise(r => (resolveMine = r));
 
 const P = {
@@ -299,7 +301,7 @@ async function createIdentity(pass) {
   await S.db.doc(P.identity()).set(blob);
   S.backup = blob;
   S.keys = await V.loadIdentity(bundle);
-  if (resetMode) { try { await S.db.doc(P.vault()).delete(); } catch {} S.vault = null; S.hidden = new Set(); }
+  if (resetMode) { try { await S.db.doc(P.vault()).delete(); } catch {} S.vault = null; S.hidden = new Set(); S.dhidden = new Set(); }
   await publishProfile();
   await rememberKeys();
   $("passcode-new").value = $("passcode-confirm").value = "";
@@ -365,6 +367,8 @@ async function enter(isNew) {
     if (s.metadata.fromCache || wq.get(P.vault())?.busy) return;
     S.vault = s.exists ? s.data() : null;
     try { S.hidden = new Set(S.vault?.set ? await V.openSet(S.keys.acctKey, S.vault.set) : []); } catch { S.hidden = new Set(); }
+    try { S.dhidden = new Set(S.vault?.dset ? await V.openSet(S.keys.acctKey, S.vault.dset) : []); } catch { S.dhidden = new Set(); }
+    for (const id of S.hidden) S.dhidden.delete(id);
     S.vaultLoaded = true;
     render();
   }, listenErr);
@@ -441,7 +445,7 @@ function maybeAskNotify() {
 let lastQuiet = null, lastNameFlag = null;
 function syncNative() {
   if (!NATIVE || !S.vaultLoaded || !S.contactsLoaded) return;
-  const q = JSON.stringify([...S.hidden, ...Object.keys(S.contacts.blocked)].sort());
+  const q = JSON.stringify([...new Set([...S.hidden, ...S.dhidden, ...Object.keys(S.contacts.blocked)])].sort());
   if (q !== lastQuiet) { lastQuiet = q; native("setQuiet", q); }
   const nm = S.settings.notifyName !== false;
   if (nm !== lastNameFlag) { lastNameFlag = nm; native("setNotifyName", nm); }
@@ -460,10 +464,10 @@ function pingPeer(peer) {
   }, 1200));
 }
 function openWhenReady(id, tries = 0) {
-  if (S.pairs.has(id)) { if (!S.hidden.has(id)) openChat(id); return; }
+  if (S.pairs.has(id)) { if (!isHid(id)) openChat(id); return; }
   if (tries < 20) setTimeout(() => openWhenReady(id, tries + 1), 500);
 }
-window.veilOpenChat = id => { if (!S.entered || !S.pairs.has(id) || S.hidden.has(id)) return false; if (!$("sheet").hidden) closeSheet(); if (S.inVault) lockVault(true); openChat(id); return true; };
+window.veilOpenChat = id => { if (!S.entered || !S.pairs.has(id) || isHid(id)) return false; if (!$("sheet").hidden) closeSheet(); if (S.inVault) lockVault(true); openChat(id); return true; };
 
 function wanted() {
   const out = new Set([...Object.keys(S.contacts.c), ...S.knocks]);
@@ -588,7 +592,7 @@ async function rebuild(peer) {
     S.seen.add(it.id);
     if (it.del || it.body?.t === "sys") continue;
     const visibleHere = S.open === peer && document.visibilityState === "visible";
-    if (!visibleHere && !S.hidden.has(peer)) toast(`New message from ${nameOf(peer)}`);
+    if (!visibleHere && !isHid(peer)) toast(`New message from ${nameOf(peer)}`);
   }
   if (S.open === peer) markRead(peer);
 }
@@ -607,6 +611,7 @@ function markRead(peer) {
   const c = S.chats.get(peer); if (!c || !c.maxIn) return;
   if (document.visibilityState !== "visible") return;
   if (S.hidden.has(peer) && S.vaultOpen !== "real") return;
+  if (S.dhidden.has(peer) && S.vaultOpen !== "decoy") return;
   if (c.maxIn > (S.reads[peer] || 0)) {
     S.reads[peer] = c.maxIn;
     clearTimeout(readsT); readsT = setTimeout(() => save(P.reads(), () => ({ r: { ...S.reads } })).catch(() => {}), 1200);
@@ -816,7 +821,7 @@ function rowHtml(r) {
 }
 function drawList() {
   const q = $("search-pin").value.trim().toLowerCase();
-  const ids = [...S.pairs.keys()].filter(id => !S.hidden.has(id));
+  const ids = [...S.pairs.keys()].filter(id => !isHid(id));
   const rows = chatRows(ids, q);
   let html;
   if (rows.length) html = rows.map(rowHtml).join("");
@@ -826,7 +831,7 @@ function drawList() {
   if (el._h !== html) { el.innerHTML = html; el._h = html; const b = $("empty-new"); if (b) b.onclick = newChat; const i = $("empty-invite"); if (i) i.onclick = invite; }
 }
 function drawVault() {
-  const ids = S.vaultOpen === "real" ? [...S.hidden].filter(id => S.pairs.has(id)) : [];
+  const ids = [...(S.vaultOpen === "real" ? S.hidden : S.vaultOpen === "decoy" ? S.dhidden : [])].filter(id => S.pairs.has(id));
   const rows = chatRows(ids, "");
   const withEmpty = ids.filter(id => !rows.some(r => r.id === id)).map(id => ({ id, last: null, ts: 0, unread: 0 }));
   const all = [...rows, ...withEmpty];
@@ -835,7 +840,7 @@ function drawVault() {
   if (el._h !== html) { el.innerHTML = html; el._h = html; }
 }
 function drawTitle() {
-  let n = 0; for (const id of S.pairs.keys()) if (!S.hidden.has(id)) n += unreadOf(id);
+  let n = 0; for (const id of S.pairs.keys()) if (!isHid(id)) n += unreadOf(id);
   document.title = n ? `(${n}) Veil` : "Veil";
   native("setBadge", n);
 }
@@ -847,10 +852,10 @@ function drawChat() {
   $("composer").hidden = !has; $("readonly").hidden = true;
   $("replybar").hidden = !has || !S.reply;
   $("reqbar").hidden = !has || isContact(peer);
-  $("chat").classList.toggle("vault-mode", has && S.hidden.has(peer));
-  if (!has) { lastChatPeer = null; return; }
+  $("chat").classList.toggle("vault-mode", has && isHid(peer));
+  if (!has) { if (lastChatPeer) { $("msgs").innerHTML = ""; lastChatHtml = ""; } lastChatPeer = null; return; }
   if (!isContact(peer)) $("req-text").textContent = `${nameOf(peer)} isn't in your contacts. Only reply if you know them.`;
-  $("chat-name").innerHTML = esc(nameOf(peer)) + (S.hidden.has(peer) ? ` <span class="vbadge" title="Hidden chat">${ico("eyeoff")}</span>` : "");
+  $("chat-name").innerHTML = esc(nameOf(peer)) + (isHid(peer) ? ` <span class="vbadge" title="Hidden chat">${ico("eyeoff")}</span>` : "");
   $("chat-av").src = avOf(peer);
   const st = $("chat-status");
   if (S.typing.has(peer)) { st.className = "live"; st.innerHTML = "typing…"; }
@@ -970,7 +975,7 @@ $("reply-x").onclick = () => { S.reply = null; render(); };
 let sheetActs = {}, sheetClose = null;
 function openSheet(html, acts = {}, onClose = null) {
   const prev = sheetClose; sheetClose = null; prev && prev();
-  S.sheetVault = false;
+  S.sheetVault = !!(S.inVault || (S.open && isHid(S.open))); // anything opened inside hidden chats closes when they lock
   const sh = $("sheet"); sh.innerHTML = html; sheetActs = acts; sheetClose = onClose;
   sh.hidden = false; $("scrim").hidden = false;
   setTimeout(() => sh.querySelector("[autofocus]")?.focus(), 60);
@@ -1001,7 +1006,7 @@ window.veilPause = () => {
   $("shield").hidden = false;
   if (S.sheetVault && !$("sheet").hidden) closeSheet();
   if (S.vaultOpen || S.inVault) lockVault(true, true);
-  else if (S.open && S.hidden.has(S.open)) closeChat();
+  else if (S.open && isHid(S.open)) closeChat();
   if (S.inGame) closeGame();
   const q = $("search-pin"); if (q && q.value) { q.value = ""; q.blur(); render(); }
   stopTyping(); setPresence();
@@ -1013,7 +1018,7 @@ window.veilResume = () => {
 };
 
 function rowMenu(peer) {
-  const hidden = S.hidden.has(peer);
+  const hidden = isHid(peer);
   openSheet(`<div class="who-card" style="flex-direction:row;justify-content:flex-start;text-align:left;margin-bottom:6px"><img class="av sm" src="${esc(avOf(peer))}" alt=""><span class="nm">${esc(nameOf(peer))}</span></div>
     <div class="acts-list">
       ${hidden ? `<button class="act" data-act="unhide">${ico("eye")}<span>Unhide chat<small>Move it back to your chat list</small></span></button>`
@@ -1030,7 +1035,7 @@ function rowMenu(peer) {
   });
 }
 function chatMenu(peer) {
-  const c = S.chats.get(peer), hidden = S.hidden.has(peer);
+  const c = S.chats.get(peer), hidden = isHid(peer);
   openSheet(`<h2>${esc(nameOf(peer))}</h2>${S.contacts.c[peer]?.e ? `<p class="muted small">${esc(S.contacts.c[peer].e)}</p>` : ""}
     <div class="acts-list" style="margin-top:8px">
       <button class="act" data-act="verify">${ico("shield")}<span>Verify security code<small>${isVerified(peer) ? "Verified" : "Not verified yet"}</small></span></button>
@@ -1103,7 +1108,7 @@ function invite() {
   copyText(text, "Invite copied. Paste it into any chat app.");
 }
 function newChat() {
-  const ids = Object.keys(S.contacts.c).filter(id => !S.hidden.has(id) && !S.contacts.blocked[id]);
+  const ids = Object.keys(S.contacts.c).filter(id => !isHid(id) && !S.contacts.blocked[id]);
   const list = q => ids.filter(id => !q || nameOf(id).toLowerCase().includes(q) || (S.contacts.c[id]?.e || "").includes(q)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
     .map(id => { const ready = S.pairs.has(id); return `<button class="row" data-act="pick" data-peer="${esc(id)}"><img class="av" src="${esc(avOf(id))}" alt=""><span><span class="nm">${esc(nameOf(id))}${isVerified(id) ? `<span class="vbadge">${ico("shield")}</span>` : ""}</span><span class="pv">${ready ? (S.online.has(id) ? "online" : esc(S.contacts.c[id]?.e || "On Veil")) : "Hasn't finished setting up Veil yet"}</span></span><span></span></button>`; }).join("")
     || `<div class="empty" style="padding:18px"><p>${q.includes("@") ? "Tap Add to find them on Veil." : q ? "No contact by that name." : "No contacts yet. Add someone by email above."}</p></div>`;
@@ -1152,7 +1157,7 @@ function blockSheet(peer) {
       S.contacts.blocked[peer] = Date.now(); delete S.contacts.c[peer];
       try { await saveContacts(); } catch { return toast("Couldn't block right now. Try again."); }
       S.db.doc(`knock/${S.me}/from/${peer}`).delete().catch(() => {});
-      if (S.hidden.has(peer)) { const set = new Set(S.hidden); set.delete(peer); storeHidden(set).catch(() => {}); }
+      if (isHid(peer)) { const r = new Set(S.hidden), d = new Set(S.dhidden); r.delete(peer); d.delete(peer); storeHidden(r, d).catch(() => {}); }
       if (S.open === peer) closeChat();
       syncPeers(); toast(`${nameOf(peer)} is blocked`);
     },
@@ -1199,7 +1204,7 @@ function pinPad(o) {
     if (pin.length < 4) return;
     busy = true;
     // Wrong PIN (or any PIN during a lockout) quietly opens a game instead of an error.
-    if (o.game && locked()) { pin = ""; await failAttempt(); closeSheet(); openGame(); return; }
+    if (o.game && locked()) { pin = ""; await failAttempt(false); closeSheet(); openGame(); return; }
     const res = await o.check(pin);
     if (res) { const p = pin; pin = ""; closeSheet(); o.ok(res, p); return; }
     if (o.game) { pin = ""; await failAttempt(); closeSheet(); openGame(); return; }
@@ -1216,15 +1221,19 @@ function pinPad(o) {
   addEventListener("keydown", kb);
   cooldown();
 }
-async function failAttempt() {
-  const g = S.guard; const now = Date.now();
+// fails: every try, for the intruder alert. n: wrong PINs actually checked, which drive the lockout.
+// Tries during a lockout aren't checked, so they're logged but never make the lockout longer.
+async function failAttempt(checked = true) {
+  const g = S.guard, now = Date.now();
+  const before = typeof g.n === "number" ? g.n : (g.fails || []).filter(t => t > (g.ok || 0)).length;
   g.fails = [...(g.fails || []), now].slice(-20);
-  const since = g.fails.filter(t => t > (g.ok || 0)).length;
-  if (since >= 5) g.until = now + Math.min(900000, 30000 * 2 ** (since - 5));
+  g.n = checked ? before + 1 : before;
+  if (checked && g.n >= 5) g.until = now + Math.min(900000, 30000 * 2 ** (g.n - 5));
   await save(P.guard(), () => JSON.parse(JSON.stringify(S.guard))).catch(() => {});
 }
-const checkReal = async pin => (await V.checkPin(S.keys.acctKey, pin, S.vault)) === "real" ? "real" : null;
 const checkAny = pin => V.checkPin(S.keys.acctKey, pin, S.vault);
+const isReal = async pin => (await checkAny(pin)) === "real";
+const spaceOf = peer => (S.hidden.has(peer) ? "real" : S.dhidden.has(peer) ? "decoy" : null);
 
 const gameOn = () => S.settings.pinGame !== false;
 function openVaultPad() {
@@ -1239,33 +1248,42 @@ function openVault(mode) {
   if (mode === "real") {
     const fails = (S.guard.fails || []).filter(t => t > (S.guard.ok || 0));
     if (fails.length) alert = `<div class="alert">${ico("alert")}<span><b>${fails.length} failed ${fails.length === 1 ? "attempt" : "attempts"}</b> to open hidden chats since your last visit · last ${esc(fmtDay(fails[fails.length - 1]))}, ${esc(fmtTime(fails[fails.length - 1]))}</span></div>`;
-    S.guard = { fails: [], ok: Date.now() };
+    S.guard = { fails: [], ok: Date.now(), n: 0 };
     save(P.guard(), () => JSON.parse(JSON.stringify(S.guard))).catch(() => {});
   }
   $("vault-alert").innerHTML = alert;
   drawVault();
-  if (S.open && !S.hidden.has(S.open)) closeChat();
+  if (S.open && !isHid(S.open)) closeChat();
 }
 function lockVault(quiet, keepSecure) {
   const wasOpen = S.vaultOpen;
+  if (S.sheetVault && !$("sheet").hidden) closeSheet(); // menus opened inside hidden chats go with them
   S.vaultOpen = null; S.inVault = false; $("vault").hidden = true; $("vault-list").innerHTML = ""; $("vault-list")._h = "";
   if (!keepSecure) applySecure(); // when minimizing, screenshot blocking stays on until Veil is back
-  if (S.open && S.hidden.has(S.open)) closeChat();
+  if (S.open && isHid(S.open)) closeChat();
   if (wasOpen && !quiet) toast("Hidden chats locked");
   render();
 }
 $("vault-lock").onclick = () => lockVault();
 $("vault-back").onclick = () => lockVault();
 
+// Typing a PIN in search is silent on purpose: a wrong one looks like an ordinary search. Guessing is
+// capped at 5 wrong PINs per 10 minutes (kept across restarts) and pauses during a lockout.
+// Opening hidden chats clears the count, so the owner can reopen them as often as they like.
+const spinKey = () => "veil:spin:" + S.me;
+const spinGet = () => { try { const now = Date.now(); return JSON.parse(localStorage.getItem(spinKey()) || "[]").filter(t => typeof t === "number" && Math.abs(now - t) < 600000); } catch { return []; } };
+const spinSet = a => { try { localStorage.setItem(spinKey(), JSON.stringify(a)); } catch {} };
 $("search-pin").addEventListener("input", async e => {
   render();
   const v = e.target.value.trim();
   if (!/^\d{4}$/.test(v) || !S.vault?.ver) return;
-  const now = Date.now(); S.spin = S.spin.filter(t => now - t < 600000);
-  if (S.spin.length >= 5) return; // silent: at most 5 guesses per 10 minutes from search
-  S.spin.push(now);
+  if (S.guard.until && Date.now() < S.guard.until) return;
+  const spin = spinGet(); if (spin.length >= 5) return;
+  spin.push(Date.now()); spinSet(spin);
   const r = await checkAny(v);
-  if (r && $("search-pin").value.trim() === v) { $("search-pin").value = ""; $("search-pin").blur(); render(); openVault(r); }
+  if (!r) return;
+  spinSet([]);
+  if ($("search-pin").value.trim() === v) { $("search-pin").value = ""; $("search-pin").blur(); render(); openVault(r); }
 });
 {
   let t = 0;
@@ -1275,28 +1293,32 @@ $("search-pin").addEventListener("input", async e => {
   b.addEventListener("contextmenu", e => e.preventDefault());
 }
 
-async function storeHidden(set) {
-  const sealed = await V.sealSet(S.keys.acctKey, [...set]);
-  S.vault = { ...S.vault, set: sealed };
-  S.hidden = new Set(set);
+// Both lists are always sealed and saved together, so the stored data never shows whether a decoy is in use.
+async function storeHidden(real, decoy = S.dhidden) {
+  const [set, dset] = await Promise.all([V.sealSet(S.keys.acctKey, [...real]), V.sealSet(S.keys.acctKey, [...decoy])]);
+  S.vault = { ...S.vault, set, dset };
+  S.hidden = new Set(real); S.dhidden = new Set(decoy);
   await save(P.vault(), () => ({ ...S.vault }));
 }
+// The real PIN hides into real hidden chats; the decoy PIN hides into the decoy space. Same screens, same words.
 function hideChat(peer) {
   if (!S.vault?.ver) return setupVault(peer);
-  pinPad({ title: "Hide this chat", sub: "Enter your PIN to confirm", guard: true, forgot: true, check: checkReal, ok: async () => {
-    const set = new Set(S.hidden); set.add(peer);
-    try { await storeHidden(set); } catch { return toast("Couldn't hide the chat. Try again."); }
+  pinPad({ title: "Hide this chat", sub: "Enter your PIN to confirm", guard: true, forgot: true, check: checkAny, ok: async mode => {
+    const r = new Set(S.hidden), d = new Set(S.dhidden);
+    (mode === "decoy" ? d : r).add(peer);
+    try { await storeHidden(r, d); } catch { return toast("Couldn't hide the chat. Try again."); }
     if (S.open === peer && !S.inVault) closeChat();
     render(); toast("Chat hidden. Type your PIN in search to see it.", 3600);
   } });
 }
 async function unhideChat(peer) {
-  if (S.vaultOpen !== "real") return pinPad({ title: "Unhide chat", sub: "Enter your PIN", guard: true, check: checkReal, ok: () => doUnhide(peer) });
+  const mode = spaceOf(peer); if (!mode) return;
+  if (S.vaultOpen !== mode) return pinPad({ title: "Unhide chat", sub: "Enter your PIN", guard: true, check: async p => ((await checkAny(p)) === mode ? mode : null), ok: () => doUnhide(peer) });
   doUnhide(peer);
 }
 async function doUnhide(peer) {
-  const set = new Set(S.hidden); set.delete(peer);
-  try { await storeHidden(set); } catch { return toast("Couldn't update. Try again."); }
+  const r = new Set(S.hidden), d = new Set(S.dhidden); r.delete(peer); d.delete(peer);
+  try { await storeHidden(r, d); } catch { return toast("Couldn't update. Try again."); }
   render(); toast(`${nameOf(peer)} is back in your chat list`);
 }
 function setupVault(pendingPeer) {
@@ -1304,7 +1326,7 @@ function setupVault(pendingPeer) {
     <div class="facts">
       <div>${ico("search")}<p><b>Open them secretly</b><span>Type your 4-digit PIN into the search bar, or press and hold the Veil logo.</span></p></div>
       <div>${ico("lock")}<p><b>They lock themselves</b><span>When you leave, switch apps, or after 90 seconds idle. Screenshots are blocked while they're open.</span></p></div>
-      <div>${ico("shield")}<p><b>A decoy if you're pressured</b><span>Add a second PIN that opens an empty space instead.</span></p></div>
+      <div>${ico("shield")}<p><b>A decoy if you're pressured</b><span>Add a second PIN that opens a separate, harmless space instead.</span></p></div>
       <div>${ico("alert")}<p><b>Intruder alerts</b><span>See failed attempts next time you open them.</span></p></div>
       <div>${ico("x")}<p><b>Wrong PIN? It's just a game</b><span>A wrong PIN on the logo opens Tic-Tac-Toe, so nobody learns what's really there.</span></p></div>
     </div>
@@ -1312,8 +1334,8 @@ function setupVault(pendingPeer) {
     go: () => choosePin({ title: "Choose a 4-digit PIN", onSet: async pin => {
       const salt = V.b64e(V.rand(16));
       const set = new Set(S.hidden); if (pendingPeer) set.add(pendingPeer);
-      S.vault = { v: 1, salt, ver: await V.pinVerifier(S.keys.acctKey, pin, salt), dver: V.randomVerifier(), set: await V.sealSet(S.keys.acctKey, [...set]) };
-      S.hidden = set;
+      S.vault = { v: 1, salt, ver: await V.pinVerifier(S.keys.acctKey, pin, salt), dver: V.randomVerifier(), set: await V.sealSet(S.keys.acctKey, [...set]), dset: await V.sealSet(S.keys.acctKey, []) };
+      S.hidden = set; S.dhidden = new Set();
       try { await save(P.vault(), () => ({ ...S.vault })); } catch { return toast("Couldn't save your PIN. Try again."); }
       if (pendingPeer && S.open === pendingPeer) closeChat();
       render();
@@ -1321,16 +1343,17 @@ function setupVault(pendingPeer) {
     } }),
   });
 }
-function choosePin({ title, onSet, avoid }) {
-  pinPad({ title, sub: "Avoid birthdays and easy patterns", badMsg: "Pick a less obvious PIN", check: async p => (weakPin(p) || p === avoid) ? null : p, ok: (_, first) => {
+function choosePin({ title, onSet, avoid, reject }) {
+  pinPad({ title, sub: "Avoid birthdays and easy patterns", badMsg: "Pick a less obvious PIN", check: async p => (weakPin(p) || p === avoid || (reject && await reject(p))) ? null : p, ok: (_, first) => {
     pinPad({ title: "Enter it again", badMsg: "That didn't match. Try again.", check: async p => p === first ? p : null, ok: p => onSet(p) });
   } });
 }
-function decoyOffer(realPin, isNew) {
+function decoyOffer(realPin, isNew, mode = "real") {
   vaultSheet(`<h2>${isNew ? "PIN set. Add a decoy?" : "Decoy PIN"}</h2>
-    <p class="muted">If someone forces you to open hidden chats, enter the decoy PIN instead. It opens a hidden space that looks real but is empty. Your real hidden chats stay invisible, and failed attempts are still logged for you.</p>
+    <p class="muted">If someone forces you to open hidden chats, enter the decoy PIN instead. It opens a separate hidden space that works just like the real one. Hide a few harmless chats there with the decoy PIN so it looks lived-in. Your real hidden chats stay invisible, and failed attempts are still logged for you.</p>
     <div class="stack"><button class="btn pri" data-act="set">Set a decoy PIN</button><button class="btn ghost" data-act="skip">${isNew ? "Not now" : "Close"}</button></div>`, {
-    set: () => choosePin({ title: "Choose a decoy PIN", avoid: realPin, onSet: async pin => {
+    set: () => choosePin({ title: "Choose a decoy PIN", avoid: realPin, reject: mode === "decoy" ? isReal : null, onSet: async pin => {
+      if (mode === "decoy") return vaultReady(); // opened with the decoy PIN: it only looks like it changes anything
       S.vault = { ...S.vault, dver: await V.pinVerifier(S.keys.acctKey, pin, S.vault.salt) };
       try { await save(P.vault(), () => ({ ...S.vault })); } catch { return toast("Couldn't save. Try again."); }
       vaultReady();
@@ -1347,9 +1370,12 @@ function vaultReady() {
 }
 function vaultSettings() {
   if (!S.vault?.ver) return setupVault();
-  pinPad({ title: "Enter PIN", guard: true, forgot: !gameOn(), game: gameOn(), check: checkReal, ok: (_, pin) => vaultMenu(pin) });
+  // Settings is the owner's path, so "Forgot?" stays here. The decoy PIN gets the same menu, wired to the decoy space.
+  pinPad({ title: "Enter PIN", guard: true, forgot: true, game: gameOn(), check: checkAny, ok: (mode, pin) => vaultMenu(pin, mode) });
 }
-function vaultMenu(pin) {
+// Opened with the decoy PIN, this menu looks identical but only ever touches the decoy space and decoy PIN.
+function vaultMenu(pin, mode = "real") {
+  const decoy = mode === "decoy";
   {
     vaultSheet(`<h2>Hidden chats</h2>
       <div class="acts-list" style="margin-top:10px">
@@ -1359,19 +1385,31 @@ function vaultMenu(pin) {
         <button class="act" data-act="decoy">${ico("shield")}<span>Decoy PIN<small>Opens an empty space if you're pressured</small></span></button>
         <button class="act red" data-act="off">${ico("trash")}<span>Turn off hidden chats<small>All hidden chats return to your list</small></span></button>
       </div>`, {
-      open: () => { closeSheet(); openVault("real"); },
-      game: () => { S.settings.pinGame = !gameOn(); saveSettings(); vaultMenu(pin); },
-      change: () => choosePin({ title: "Choose a new PIN", onSet: async np => {
-        const salt = V.b64e(V.rand(16));
-        S.vault = { ...S.vault, salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier() };
-        try { await save(P.vault(), () => ({ ...S.vault })); } catch { return toast("Couldn't save. Try again."); }
-        toast("PIN changed. Set your decoy PIN again if you used one.", 3600);
+      open: () => { closeSheet(); openVault(mode); },
+      game: () => { S.settings.pinGame = !gameOn(); saveSettings(); vaultMenu(pin, mode); },
+      change: () => choosePin({ title: "Choose a new PIN", reject: decoy ? isReal : null, onSet: async np => {
+        try {
+          if (decoy) {
+            S.vault = { ...S.vault, dver: await V.pinVerifier(S.keys.acctKey, np, S.vault.salt) };
+            await save(P.vault(), () => ({ ...S.vault }));
+          } else {
+            // A new real PIN means a new salt, so the old decoy PIN can't work; its chats return to the list.
+            const salt = V.b64e(V.rand(16));
+            S.vault = { ...S.vault, salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier() };
+            await storeHidden(S.hidden, new Set());
+          }
+        } catch { return toast("Couldn't save. Try again."); }
+        render(); toast("PIN changed. Set your decoy PIN again if you used one.", 3600);
       } }),
-      decoy: () => decoyOffer(pin, false),
+      decoy: () => decoyOffer(pin, false, mode),
       off: async () => {
         closeSheet();
+        if (decoy) { // empties the decoy space only; real hidden chats stay put
+          try { await storeHidden(S.hidden, new Set()); } catch { return toast("Couldn't turn it off. Try again."); }
+          lockVault(true); render(); return toast("Hidden chats turned off");
+        }
         try { await save(P.vault(), () => null); } catch { return toast("Couldn't turn it off. Try again."); }
-        S.vault = null; S.hidden = new Set(); lockVault(true); toast("Hidden chats turned off");
+        S.vault = null; S.hidden = new Set(); S.dhidden = new Set(); lockVault(true); toast("Hidden chats turned off");
       },
     });
   }
@@ -1388,9 +1426,9 @@ function forgotPin() {
     choosePin({ title: "Choose a new PIN", onSet: async np => {
       const salt = V.b64e(V.rand(16));
       S.vault = { ...(S.vault || { v: 1 }), salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier() };
-      S.guard = { fails: S.guard.fails || [], ok: S.guard.ok || 0, until: 0 };
-      try { await save(P.vault(), () => ({ ...S.vault })); await save(P.guard(), () => ({ ...S.guard })); } catch { return toast("Couldn't save. Try again."); }
-      toast("New PIN set");
+      S.guard = { fails: S.guard.fails || [], ok: S.guard.ok || 0, until: 0, n: 0 }; // keep the alert, clear the lockout
+      try { await storeHidden(S.hidden, new Set()); await save(P.guard(), () => ({ ...S.guard })); } catch { return toast("Couldn't save. Try again."); }
+      render(); toast("New PIN set");
     } });
   };
 }
@@ -1405,7 +1443,7 @@ document.addEventListener("visibilitychange", () => {
 
 // ---------------- decoy game ----------------
 // A real, playable Tic-Tac-Toe. Wrong PINs land here, so an intruder just finds a game.
-const G = { b: Array(9).fill(""), over: false, busy: false, last: -1, aiFirst: false, score: { you: 0, ai: 0, draw: 0 } };
+const G = { b: Array(9).fill(""), over: false, busy: false, last: -1, aiFirst: false, gen: 0, score: { you: 0, ai: 0, draw: 0 } };
 const LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
 function winner(b) {
   for (const l of LINES) if (b[l[0]] && b[l[0]] === b[l[1]] && b[l[0]] === b[l[2]]) return { p: b[l[0]], l };
@@ -1442,21 +1480,22 @@ function gameEnded() {
   drawGame(w.l); return true;
 }
 function phoneTurn() {
+  const gen = G.gen;
   G.busy = true; $("ttt-msg").textContent = "Phone is thinking…"; drawGame();
   setTimeout(() => {
-    if (!S.inGame) return;
+    if (!S.inGame || gen !== G.gen) return; // that game was replaced or closed meanwhile
     const i = aiMove(); G.b[i] = "O"; G.last = i; G.busy = false;
     if (!gameEnded()) { $("ttt-msg").textContent = "Your turn"; drawGame(); }
   }, 420);
 }
 function newGame() {
-  G.b = Array(9).fill(""); G.over = false; G.busy = false; G.last = -1;
+  G.gen++; G.b = Array(9).fill(""); G.over = false; G.busy = false; G.last = -1;
   $("ttt-msg").textContent = "Your turn"; drawGame();
   if (G.aiFirst) phoneTurn();
   G.aiFirst = !G.aiFirst;
 }
-function openGame() { $("ttt").hidden = false; S.inGame = true; newGame(); }
-function closeGame() { $("ttt").hidden = true; S.inGame = false; G.busy = false; }
+function openGame() { $("ttt").hidden = false; S.inGame = true; G.aiFirst = false; newGame(); }
+function closeGame() { $("ttt").hidden = true; S.inGame = false; G.busy = false; G.gen++; }
 $("ttt-board").addEventListener("click", e => {
   const c = e.target.closest(".cell"); if (!c || G.over || G.busy) return;
   const i = Number(c.dataset.i); if (G.b[i]) return;

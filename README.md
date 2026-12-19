@@ -11,7 +11,7 @@ A private, end-to-end encrypted messenger for Android. Messages are encrypted on
 - **Find friends by verified email**, with message requests from people who aren't in your contacts, and blocking
 - **Disappearing messages** (5 minutes to 7 days) and **delete for everyone**
 - **Security codes** to verify contacts, with a warning if a contact's code changes
-- **Hidden chats** behind a secret 4-digit PIN (typed into search), with a decoy PIN, intruder alerts and auto-lock
+- **Hidden chats** behind a secret 4-digit PIN (typed into search, or press and hold the Veil logo). They lock when you leave the app or after 90 seconds idle. A decoy PIN opens its own separate space, wrong PINs on the logo open a Tic-Tac-Toe game, and you get intruder alerts and lockouts
 - **Screenshot blocking** (always on while hidden chats are open; optional everywhere)
 - **Recovery passcode**: your private key is backed up encrypted with a passcode only you know, so you can move to a new phone
 
