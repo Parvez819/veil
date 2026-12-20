@@ -175,6 +175,24 @@ await run("6i. five wrong codes lock the door", async () => {
   check("opens again after ten minutes", !(await covered(B)));
 });
 
+await run("6j. text size and colours in settings", async () => {
+  await B.click("#btn-settings"); await B.waitForSelector("#sheet .set-group");
+  await B.click('#sheet [data-act="fontUp"]');
+  check("bigger text raises the saved size to 110%", await B.evaluate(() => document.documentElement.style.zoom) === "1.1");
+  await B.click('#sheet [data-act="fontDown"]'); await B.click('#sheet [data-act="fontDown"]');
+  check("smaller text goes to 90%", await B.evaluate(() => document.documentElement.style.zoom) === "0.9");
+  await B.click('#sheet [data-act="fontUp"]'); await B.click('#sheet [data-act="fontUp"]'); await B.click('#sheet [data-act="fontUp"]');
+  await B.click('#sheet [data-act="fontUp"]'); await B.click('#sheet [data-act="fontUp"]'); await B.click('#sheet [data-act="fontUp"]');
+  check("text size stops at 140%", await B.evaluate(() => document.documentElement.style.zoom) === "1.4");
+  await B.fill('#sheet input[data-color="bgColor"]', "#112233");
+  check("background colour applies", await B.evaluate(() => document.documentElement.style.getPropertyValue("--bg").trim()) === "#112233");
+  await B.click('#sheet [data-act="colorReset"]');
+  check("reset clears the colours", await B.evaluate(() => !document.documentElement.style.getPropertyValue("--bg")));
+  await B.click('#sheet [data-act="fontUp"]');
+  await B.click('#sheet [data-act="fontDown"]'); await B.click('#sheet [data-act="fontDown"]');
+  await B.evaluate(() => window.veilBack());
+});
+
 await browser.close();
 console.log("\n" + (errors.length ? "PAGE ERRORS:\n" + errors.join("\n") : "no page errors"));
 console.log(`${passed} checks passed, ${fails.length} failed`);
