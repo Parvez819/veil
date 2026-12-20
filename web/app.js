@@ -263,7 +263,7 @@ async function afterVerified() {
   const [idSnap, profSnap, setSnap] = snaps;
   S.backup = idSnap.exists ? idSnap.data() : null;
   S.myProfile = profSnap.exists ? profSnap.data() : null;
-  S.settings = setSnap.exists ? JSON.parse(JSON.stringify(setSnap.data())) : {};
+  S.settings = setSnap.exists ? JSON.parse(JSON.stringify(setSnap.data())) : {}; applyAppearance();
   if (!S.backup) { show("create"); setTimeout(() => $("passcode-new").focus(), 60); return; }
   if (!S.settings.lockOnOpen) {
     const k = await idb.get("id:" + S.me);
@@ -363,7 +363,7 @@ async function enter(isNew) {
   db.collection(P.box(S.me)).onSnapshot(onMine, listenErr);
   db.doc(P.settings()).onSnapshot(s => {
     if (s.metadata.fromCache || s.metadata.hasPendingWrites || wq.get(P.settings())?.busy) return;
-    S.settings = s.exists ? JSON.parse(JSON.stringify(s.data())) : {};
+    S.settings = s.exists ? JSON.parse(JSON.stringify(s.data())) : {}; applyAppearance();
     setPresence(); applySecure(); render();
   }, listenErr);
   db.doc(P.vault()).onSnapshot(async s => {
@@ -751,6 +751,16 @@ function stopTyping() { clearTimeout(S.typingTimer); if (S.typingTag) { S.typing
 // Block screenshots (on by default) applies only to hidden chats while they are open. Normal chats and Sudoku
 // can always be screenshotted. Android's recent-apps card is blank for messages (normal and hidden) whatever the
 // toggle says, and normal for Sudoku. The native side applies the blank card only while the app is in the background.
+// Text size (zoom, 80%-140%) and optional text/background colours, chosen in Settings → Appearance.
+const clampScale = v => Math.min(1.4, Math.max(0.8, Math.round(v * 10) / 10));
+function applyAppearance() {
+  const st = S.settings || {}, root = document.documentElement.style;
+  const sc = Number.isFinite(st.textScale) ? clampScale(st.textScale) : 1;
+  root.zoom = sc === 1 ? "" : String(sc);
+  st.textColor ? root.setProperty("--ink", st.textColor) : root.removeProperty("--ink");
+  st.bgColor ? root.setProperty("--bg", st.bgColor) : root.removeProperty("--bg");
+}
+const toHex = c => { const m = String(c).match(/\d+/g); return m && m.length >= 3 ? "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join("") : "#000000"; };
 function applySecure() { native("setSecure", !!S.vaultOpen && S.settings.secure !== false); native("setBlankRecents", !S.front); }
 
 // ---------------- formatting ----------------
@@ -992,6 +1002,10 @@ function openSheet(html, acts = {}, onClose = null) {
 function vaultSheet(...a) { const sh = openSheet(...a); S.sheetVault = true; return sh; }
 function closeSheet() { $("sheet").hidden = true; $("scrim").hidden = true; $("sheet").innerHTML = ""; const f = sheetClose; sheetClose = null; sheetActs = {}; f && f(); }
 $("scrim").onclick = closeSheet;
+$("sheet").addEventListener("input", e => {
+  const k = e.target.dataset && e.target.dataset.color; if (!k) return;
+  S.settings[k] = e.target.value; saveSettings(); applyAppearance();
+});
 $("sheet").addEventListener("click", e => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act;
@@ -1541,6 +1555,13 @@ function settingsSheet() {
     </div>
     ${notifyRows}
     <div class="set-group">
+      ${row("fontUp", "eye", "Bigger text", `Now ${Math.round((s.textScale || 1) * 100)}%`)}
+      ${row("fontDown", "eye", "Smaller text", "")}
+      <div class="set-row"><span>Text color</span><input type="color" data-color="textColor" value="${toHex(getComputedStyle(document.body).color)}"></div>
+      <div class="set-row"><span>Background color</span><input type="color" data-color="bgColor" value="${toHex(getComputedStyle(document.body).backgroundColor)}"></div>
+      ${row("colorReset", "x", "Reset text and background", "")}
+    </div>
+    <div class="set-group">
       ${SD ? row("code", "lock", "Secret code", "The code you type in Sudoku's search bar") : ""}
       ${row("vault", "eyeoff", "Hidden chats", "PIN-protected and invisible")}
       ${row("blocked", "x", "Blocked people", nb ? `${nb} blocked` : "")}
@@ -1560,6 +1581,9 @@ function settingsSheet() {
     receipts: () => { s.receipts = s.receipts === false; saveSettings(); S.pairs.forEach((_, id) => { if (S.chats.get(id)?.maxIn) saveState(id); }); settingsSheet(); render(); },
     online: () => { s.online = s.online === false; saveSettings(); setPresence(); settingsSheet(); },
     secure: () => { s.secure = s.secure === false; saveSettings(); applySecure(); settingsSheet(); },
+    fontUp: () => { s.textScale = clampScale((s.textScale || 1) + 0.1); saveSettings(); applyAppearance(); settingsSheet(); },
+    fontDown: () => { s.textScale = clampScale((s.textScale || 1) - 0.1); saveSettings(); applyAppearance(); settingsSheet(); },
+    colorReset: () => { delete s.textColor; delete s.bgColor; saveSettings(); applyAppearance(); settingsSheet(); },
     notify: () => {
       if (nst === "ask") { closeSheet(); native("askNotify"); return; }
       if (nst !== "on") { native("openNotifySettings"); return; }
