@@ -13,8 +13,6 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -53,8 +51,6 @@ public class MainActivity extends Activity {
     // Recent-apps card: blank while messages are the screen (normal and hidden chats), normal for Sudoku.
     private volatile boolean blankRecents = false;
     private volatile boolean paused = false;
-    // Plain panel laid over the window while in the background, so the recent-apps card never shows chats.
-    private View blankCover;
     private static WeakReference<MainActivity> current = new WeakReference<>(null);
     private volatile String pendingOpen = null;
     private static final int REQ_NOTIFY = 7;
@@ -242,6 +238,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean setBlankRecents(final boolean on) {
             blankRecents = on;
+            runOnUiThread(() -> {
+                // Android 13+: turn off the recent-apps picture for this app while messages are showing.
+                if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!on);
+            });
             applySecureFlag();
             return true;
         }
@@ -373,22 +373,11 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showBlankCover() {
-        ViewGroup decor = (ViewGroup) getWindow().getDecorView();
-        if (blankCover == null) { blankCover = new View(this); blankCover.setBackgroundColor(0xFFF6F5F4); }
-        if (blankCover.getParent() == null) decor.addView(blankCover, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
-
-    private void hideBlankCover() {
-        if (blankCover != null && blankCover.getParent() != null) ((ViewGroup) blankCover.getParent()).removeView(blankCover);
-    }
-
     @Override
     protected void onPause() {
         foreground = false;
         paused = true;
         applySecureFlag();
-        if (blankRecents) showBlankCover();
         web.evaluateJavascript("window.veilPause && window.veilPause()", null);
         super.onPause();
     }
@@ -396,7 +385,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        hideBlankCover();
         paused = false;
         applySecureFlag();
         foreground = true;
