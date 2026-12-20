@@ -748,10 +748,10 @@ function typingNow() {
 }
 function stopTyping() { clearTimeout(S.typingTimer); if (S.typingTag) { S.typingTag = null; setPresence(); } }
 
-// Screenshots & app-switcher previews are blocked while hidden chats are open, or always if chosen.
-// With the Sudoku cover on, messages are always screenshot-protected: Android snapshots the screen for
-// recent apps the moment the app is left, before Sudoku can be drawn, and that snapshot must never show chats.
-function applySecure() { native("setSecure", !!(S.settings.secure || S.vaultOpen || (coverOn() && !S.front))); }
+// Screenshots inside the app are blocked only while a hidden chat is open. Normal chats can be screenshotted.
+// Android's recent-apps card is blank for messages (normal and hidden) whatever the screen is, and it is
+// normal for Sudoku. The native side applies the blank card only while the app is in the background.
+function applySecure() { native("setSecure", !!S.vaultOpen); native("setBlankRecents", !S.front); }
 
 // ---------------- formatting ----------------
 
@@ -1536,7 +1536,6 @@ function settingsSheet() {
     <div class="set-group">
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
       ${tog(s.online !== false, "online", "Online status & typing", "Let people see when you're here")}
-      ${tog(!!s.secure, "secure", "Block screenshots", "Also hides Veil in the recent-apps screen")}
       ${tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
     ${notifyRows}
@@ -1559,7 +1558,6 @@ function settingsSheet() {
     </div>`, {
     receipts: () => { s.receipts = s.receipts === false; saveSettings(); S.pairs.forEach((_, id) => { if (S.chats.get(id)?.maxIn) saveState(id); }); settingsSheet(); render(); },
     online: () => { s.online = s.online === false; saveSettings(); setPresence(); settingsSheet(); },
-    secure: () => { s.secure = !s.secure; saveSettings(); applySecure(); settingsSheet(); },
     notify: () => {
       if (nst === "ask") { closeSheet(); native("askNotify"); return; }
       if (nst !== "on") { native("openNotifySettings"); return; }

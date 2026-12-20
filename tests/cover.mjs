@@ -126,12 +126,14 @@ await run("6e. the door", async () => {
   check("long input checks the first six: right code opens messages", !(await covered(B)) && await vis(B, "#app"));
   check("failed attempts reported", (await B.textContent("#toast")).includes("2 failed attempts"), await B.textContent("#toast"));
   check("the new message is there", await vis(B, '#list .row:has-text("Aanya")'));
-  const secure = () => B.evaluate(() => window.__native.calls.filter(c => c[0] === "setSecure").at(-1)?.[1]);
-  check("messages are screenshot-protected", (await secure()) === true);
+  const last = n => B.evaluate(n => window.__native.calls.filter(c => c[0] === n).at(-1)?.[1], n);
+  check("normal chats can be screenshotted", (await last("setSecure")) === false);
+  check("recent-apps card is blank for messages", (await last("setBlankRecents")) === true);
   await B.evaluate(() => window.veilPause());
-  check("protection stays on while the app is being left", (await secure()) === true);
+  check("recent-apps card stays blank while the app is being left", (await last("setBlankRecents")) === true);
   await B.evaluate(() => window.veilResume());
-  check("Sudoku can be screenshotted like any game", (await secure()) === false);
+  check("Sudoku can be screenshotted like any game", (await last("setSecure")) === false);
+  check("Sudoku has a normal recent-apps card", (await last("setBlankRecents")) === false);
   await door(B, "731942");
 });
 

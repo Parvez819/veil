@@ -22,7 +22,7 @@ A private, end-to-end encrypted messenger for Android that looks and works like 
 - **Disappearing messages** (5 minutes to 7 days) and **delete for everyone**
 - **Security codes** to verify contacts, with a warning if a contact's code changes
 - **Hidden chats** behind a secret 4-digit PIN (typed into the messages search, or press and hold the logo inside messages). They lock when you leave the app or after 90 seconds idle. A decoy PIN opens its own separate space, wrong PINs on the logo open a Tic-Tac-Toe game, and you get intruder alerts and lockouts
-- **Screenshot blocking** (always on while hidden chats are open; optional everywhere)
+- **Screenshots and recent apps:** hidden chats block screenshots while open. Normal chats and Sudoku can be screenshotted. Android's recent-apps card is blank for normal and hidden chats, and normal for Sudoku.
 - **Recovery passcode**: your private key is backed up encrypted with a passcode only you know, so you can move to a new phone
 
 ## Install it on a phone

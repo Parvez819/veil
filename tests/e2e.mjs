@@ -8,8 +8,9 @@ const BASE = "http://127.0.0.1:8766/index.html";
 const SHOTS = "/home/claude/veil-android/tests/shots"; fs.mkdirSync(SHOTS, { recursive: true });
 const t0 = Date.now(); const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
 const errors = [];
-const nativeMock = () => { window.__native = { shared: [], secure: [], opened: [], quiet: [] }; window.VeilNative = {
+const nativeMock = () => { window.__native = { shared: [], secure: [], blank: [], opened: [], quiet: [] }; window.VeilNative = {
   share: t => { window.__native.shared.push(t); return true; }, setSecure: b => { window.__native.secure.push(b); return true; },
+  setBlankRecents: b => { window.__native.blank.push(b); return true; },
   openUrl: u => { window.__native.opened.push(u); return true; }, copy: () => true, version: () => "1.0.7", setBadge: () => true,
   pushAvailable: () => true, pushToken: () => "fcm-token-" + sessionStorage.getItem("mock:uid"), notifyStatus: () => "on", askNotify: () => "on",
   openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; }, setNotifyName: () => true,
@@ -143,7 +144,8 @@ await B.fill("#search-pin", "1357");
 await B.waitForSelector("#vault:not([hidden])");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true);
 await B.click("#vault-lock");
-assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "messages stay screenshot-protected under the Sudoku cover");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "normal chats can be screenshotted");
+assert.equal(await B.evaluate(() => window.__native.blank.at(-1)), true, "recent-apps card is blank for messages");
 const quiet = await B.evaluate(() => window.__native.quiet.at(-1));
 assert.equal(quiet.length, 1, "hidden chat is on the phone's quiet list");
 log("hidden chat + screenshot blocking while vault open + hidden chat silenced");
@@ -160,7 +162,8 @@ await B.evaluate(() => window.veilResume());
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "Sudoku itself can be screenshotted");
 await unlock(B);
 assert.ok(await B.isVisible("#list"), "back on the main chat list after the code");
-assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "messages are screenshot-protected under the cover");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "normal chats can be screenshotted after coming back");
+assert.equal(await B.evaluate(() => window.__native.blank.at(-1)), true, "recent-apps card blank after coming back");
 assert.ok(await B.isHidden("#shield"));
 assert.equal(await B.$("#list .row[data-peer]"), null, "hidden chat still invisible after coming back");
 log("minimize locks hidden chats and returns to the main screen");

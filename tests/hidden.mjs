@@ -17,8 +17,8 @@ async function run(name, fn) { sec(name); try { await home(B); await fn(); } cat
 // Android bridge stand-in, plus a clock we can push forward (lockouts, auto-lock, search limits).
 const init = () => {
   const real = Date.now.bind(Date); window.__skew = 0; Date.now = () => real() + window.__skew;
-  window.__native = { secure: [], quiet: [] };
-  window.VeilNative = { share: () => true, setSecure: b => { window.__native.secure.push(b); return true; }, openUrl: () => true, copy: () => true,
+  window.__native = { secure: [], blank: [], quiet: [] };
+  window.VeilNative = { share: () => true, setSecure: b => { window.__native.secure.push(b); return true; }, setBlankRecents: b => { window.__native.blank.push(b); return true; }, openUrl: () => true, copy: () => true,
     version: () => "1.0.7", setBadge: () => true, pushAvailable: () => true, pushToken: () => "fcm-" + sessionStorage.getItem("mock:uid"),
     notifyStatus: () => "on", askNotify: () => "on", openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; },
     setNotifyName: () => true, clearNotifications: () => true, takeOpen: () => "", crash: () => { window.__native.crashed = (window.__native.crashed || 0) + 1; return true; }, keepScreenOn: () => true };
@@ -74,6 +74,7 @@ const has = (arr, n) => arr.some(x => x.includes(n));
 const bodyText = p => p.evaluate(() => document.body.innerText);
 const domText = (p, s) => p.evaluate(s => document.querySelector(s)?.textContent || "", s);
 const lastSecure = p => p.evaluate(() => window.__native.secure.at(-1));
+const lastBlank = p => p.evaluate(() => window.__native.blank.at(-1));
 const sheetH2 = p => p.evaluate(() => document.querySelector("#sheet:not([hidden]) h2")?.textContent || "");
 const pm = p => p.evaluate(() => document.querySelector("#sheet #pm")?.textContent || "");
 const marks = p => p.evaluate(() => ({ x: document.querySelectorAll("#ttt-board .mx").length, o: document.querySelectorAll("#ttt-board .mo").length }));
@@ -156,7 +157,8 @@ await A.fill("#draft", "secret-charlie from Aanya"); await A.click("#send");
 await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("secret-charlie"), null, { timeout: 15000 }).then(() => check("reply arrives inside the hidden chat", true), () => check("reply arrives inside the hidden chat", false));
 await B.click("#chat-back"); await lockV(B); await B.waitForTimeout(300);
 check("vault closed", !(await vis(B, "#vault")));
-check("messages stay screenshot-protected under the Sudoku cover", (await lastSecure(B)) === true);
+check("normal chats can be screenshotted", (await lastSecure(B)) === false);
+check("recent-apps card is blank for messages", (await lastBlank(B)) === true);
 check("no hidden text left anywhere on screen", !/Aanya|secret-/.test(await bodyText(B)));
 check("hidden messages wiped from the page after locking", !(await domText(B, "#msgs")).includes("secret-"));
 
@@ -183,7 +185,8 @@ check("hidden chat closed", !(await vis(B, "#chat-top")));
 check("message menu closed", !(await vis(B, "#sheet")));
 check("screenshots still blocked while away", (await lastSecure(B)) === true);
 await B.evaluate(() => window.veilResume()); await unlock(B);
-check("messages stay screenshot-protected after coming back", (await lastSecure(B)) === true);
+check("normal chats can be screenshotted after coming back", (await lastSecure(B)) === false);
+check("recent-apps card still blank after coming back", (await lastBlank(B)) === true);
 check("nothing hidden visible after coming back", !/Aanya|secret-/.test(await bodyText(B)));
 
 });

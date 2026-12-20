@@ -46,6 +46,11 @@ public class MainActivity extends Activity {
     private static final String START = "https://" + HOST + "/www/index.html";
     private WebView web;
     static volatile boolean foreground = false;
+    // Screenshots inside the app: blocked only while a hidden chat is open (set by the web side).
+    private volatile boolean inAppSecure = false;
+    // Recent-apps card: blank while messages are the screen (normal and hidden chats), normal for Sudoku.
+    private volatile boolean blankRecents = false;
+    private volatile boolean paused = false;
     private static WeakReference<MainActivity> current = new WeakReference<>(null);
     private volatile String pendingOpen = null;
     private static final int REQ_NOTIFY = 7;
@@ -225,10 +230,15 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean setSecure(final boolean on) {
-            runOnUiThread(() -> {
-                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            });
+            inAppSecure = on;
+            applySecureFlag();
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setBlankRecents(final boolean on) {
+            blankRecents = on;
+            applySecureFlag();
             return true;
         }
 
@@ -350,9 +360,20 @@ public class MainActivity extends Activity {
         });
     }
 
+    // FLAG_SECURE blocks screenshots and blanks the recent-apps card. Hidden chats need both; normal chats
+    // need only the card, so the flag is set for the background and for hidden chats, and cleared otherwise.
+    private void applySecureFlag() {
+        runOnUiThread(() -> {
+            if (inAppSecure || (paused && blankRecents)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        });
+    }
+
     @Override
     protected void onPause() {
         foreground = false;
+        paused = true;
+        applySecureFlag();
         web.evaluateJavascript("window.veilPause && window.veilPause()", null);
         super.onPause();
     }
@@ -360,6 +381,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        paused = false;
+        applySecureFlag();
         foreground = true;
         current = new WeakReference<>(this);
         Notify.clearAll(this);
