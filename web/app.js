@@ -748,10 +748,10 @@ function typingNow() {
 }
 function stopTyping() { clearTimeout(S.typingTimer); if (S.typingTag) { S.typingTag = null; setPresence(); } }
 
-// Screenshots inside the app are blocked only while a hidden chat is open. Normal chats can be screenshotted.
-// Android's recent-apps card is blank for messages (normal and hidden) whatever the screen is, and it is
-// normal for Sudoku. The native side applies the blank card only while the app is in the background.
-function applySecure() { native("setSecure", !!S.vaultOpen); native("setBlankRecents", !S.front); }
+// Block screenshots (on by default) applies only to hidden chats while they are open. Normal chats and Sudoku
+// can always be screenshotted. Android's recent-apps card is blank for messages (normal and hidden) whatever the
+// toggle says, and normal for Sudoku. The native side applies the blank card only while the app is in the background.
+function applySecure() { native("setSecure", !!S.vaultOpen && S.settings.secure !== false); native("setBlankRecents", !S.front); }
 
 // ---------------- formatting ----------------
 
@@ -1536,6 +1536,7 @@ function settingsSheet() {
     <div class="set-group">
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
       ${tog(s.online !== false, "online", "Online status & typing", "Let people see when you're here")}
+      ${tog(s.secure !== false, "secure", "Block screenshots", "Hidden chats only. Normal chats and Sudoku can always be screenshotted")}
       ${tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
     ${notifyRows}
@@ -1558,6 +1559,7 @@ function settingsSheet() {
     </div>`, {
     receipts: () => { s.receipts = s.receipts === false; saveSettings(); S.pairs.forEach((_, id) => { if (S.chats.get(id)?.maxIn) saveState(id); }); settingsSheet(); render(); },
     online: () => { s.online = s.online === false; saveSettings(); setPresence(); settingsSheet(); },
+    secure: () => { s.secure = s.secure === false; saveSettings(); applySecure(); settingsSheet(); },
     notify: () => {
       if (nst === "ask") { closeSheet(); native("askNotify"); return; }
       if (nst !== "on") { native("openNotifySettings"); return; }

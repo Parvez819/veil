@@ -140,9 +140,12 @@ await B.click('#sheet [data-act="hide"]'); await B.click('#sheet [data-act="go"]
 await pin(B, "1357"); await B.waitForFunction(() => document.querySelector("#sheet h2")?.textContent.includes("again")); await pin(B, "1357");
 await B.click('#sheet [data-act="skip"]'); await B.click('#sheet [data-act="close"]');
 await B.waitForFunction(() => !document.querySelector("#list .row[data-peer]"));
+// Block screenshots off: hidden chats may be screenshotted; normal chats and Sudoku always may
+await B.click("#btn-settings"); await B.waitForSelector("#sheet .set-group");
+await B.click('#sheet [data-act="secure"]'); await B.evaluate(() => window.veilBack());
 await B.fill("#search-pin", "1357");
 await B.waitForSelector("#vault:not([hidden])");
-assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true);
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "Block screenshots off: hidden chats can be screenshotted");
 await B.click("#vault-lock");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "normal chats can be screenshotted");
 assert.equal(await B.evaluate(() => window.__native.blank.at(-1)), true, "recent-apps card is blank for messages");
@@ -157,7 +160,7 @@ await B.evaluate(() => window.veilPause());
 assert.ok(await B.evaluate(() => document.getElementById("vault").hidden), "vault locked on minimize");
 assert.ok(await B.waitForFunction(() => !document.getElementById("app").classList.contains("in-chat") && !document.querySelector("#msgs").textContent.trim(), null, { timeout: 3000 }).then(() => true, () => false), "hidden chat closed on minimize");
 assert.ok(await isCovered(B), "Sudoku covers the messenger");
-assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), true, "screenshots still blocked while away");
+assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "Block screenshots off: still allowed while away");
 await B.evaluate(() => window.veilResume());
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "Sudoku itself can be screenshotted");
 await unlock(B);
