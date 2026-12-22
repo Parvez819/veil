@@ -107,5 +107,11 @@ export function createMockBackend() {
     set: fields => docRef("presence/" + me()).set({ ...fields, at: Date.now() }).catch(() => {}),
     watch: (id, cb) => docRef("presence/" + id).onSnapshot(s => cb(s.exists ? s.data() : null)),
   };
-  return { auth, db, people, lookup, presence, kind: "mock" };
+  // Stand-in for Firebase Storage: holds exactly the bytes the app uploads.
+  const files = {
+    async put(id, bytes) { await tick(20); let t = ""; for (let i = 0; i < bytes.length; i += 0x8000) t += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); localStorage.setItem("mfile:" + id, btoa(t)); },
+    async get(id) { await tick(20); const v = localStorage.getItem("mfile:" + id); if (v === null) throw err("not-found"); return Uint8Array.from(atob(v), c => c.charCodeAt(0)); },
+    async remove(id) { localStorage.removeItem("mfile:" + id); },
+  };
+  return { auth, db, people, lookup, presence, files, kind: "mock" };
 }

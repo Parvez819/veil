@@ -4,6 +4,7 @@
 import * as V from "./crypto.js";
 import * as D from "./door.js";
 import * as VC from "./voice.js";
+import * as PH from "./photo.js";
 
 export function start(makeBackend, CONFIG, ext = {}) {
 const SD = ext.sudoku || null; // the Sudoku app shown over the messenger once a secret code is set
@@ -659,7 +660,7 @@ async function send(peer, body) {
   S.seen.add(id);
   rebuildSoon(peer);
   await flushBucket(bid, [id]);
-  if (!S.pending.has(id) && body.t === "text") pingPeer(peer);
+  if (!S.pending.has(id) && ["text", "img", "voice"].includes(body.t)) pingPeer(peer);
   rebuildSoon(peer);
 }
 const knocked = new Set();
@@ -786,12 +787,14 @@ function sysText(it, peer) {
   if (it.body.k === "ttl") return Number(it.body.v) ? `${who} turned on disappearing messages · ${ttlName(Number(it.body.v))}` : `${who} turned off disappearing messages`;
   return "";
 }
+// What a message says in one line: its text, or what kind of attachment it is.
+const bodyText = b => (b?.t === "img" ? "Photo" : b?.t === "voice" ? "Voice message" : String(b?.x || ""));
 function preview(it, peer) {
   if (!it) return "";
   if (it.del) return it.from === S.me ? "You deleted a message" : "Message deleted";
   if (it.bad) return "Couldn't decrypt this message";
   if (it.body?.t === "sys") return sysText(it, peer);
-  return (it.from === S.me ? "You: " : "") + String(it.body?.x || "").replace(/\s+/g, " ");
+  return (it.from === S.me ? "You: " : "") + bodyText(it.body).replace(/\s+/g, " ");
 }
 function ticks(it, peer) {
   const st = S.pending.get(it.id);
@@ -903,7 +906,11 @@ function drawChat() {
     else {
       const r = it.body.r;
       const q = r ? `<span class="q"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
-      inner = it.body?.t === "voice"
+      inner = it.body?.t === "img"
+        ? photoUrls.has(it.body.f)
+          ? `<img class="ph-img" alt="Photo" src="${photoUrls.get(it.body.f)}" style="aspect-ratio:${Number(it.body.w) || 4}/${Number(it.body.h) || 3}">`
+          : `<button class="ph" type="button" data-photo="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" style="aspect-ratio:${Number(it.body.w) || 4}/${Number(it.body.h) || 3}">Photo · tap to open</button>`
+        : it.body?.t === "voice"
         ? `<button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button>`
         : q + linkify(it.body.x || "");
     }
@@ -935,7 +942,7 @@ function openChat(id) {
 }
 function closeChat() {
   if (S.open) { const v = $("draft").value; if (v.trim()) S.drafts.set(S.open, v); else S.drafts.delete(S.open); }
-  stopTyping();
+  stopTyping(); cancelVoice();
   S.open = null; S.reply = null; $("app").classList.remove("in-chat"); render();
 }
 $("chat-back").onclick = closeChat;
@@ -978,27 +985,44 @@ function updateSend() { $("send").disabled = !$("draft").value.trim(); }
 $("draft").addEventListener("input", () => { autosize(); updateSend(); if ($("draft").value) typingNow(); else stopTyping(); });
 $("draft").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && FINE && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
 // ---------------- voice messages ----------------
-let rec = null, recChunks = [], recStart = 0, recPeer = null, recStream = null;
+let rec = null, recChunks = [], recStart = 0, recPeer = null, recStream = null, recTimer = 0, recAsking = false;
+// Disappearing messages apply to attachments too.
+const withTimer = (peer, body) => { const ttl = S.chats.get(peer)?.ttl; return ttl ? { ...body, e: ttl } : body; };
 $("mic").addEventListener("click", () => (rec ? stopVoice() : startVoice()));
 async function startVoice() {
-  const peer = S.open; if (!peer || !S.pairs.get(peer)) return;
+  const peer = S.open; if (recAsking || !peer || !S.pairs.get(peer)) return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return toast("Recording isn't available on this device.");
+  recAsking = true; startPick();
+  const asked = Date.now();
   try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch { return toast("Allow the microphone to send voice messages."); }
+  finally {
+    recAsking = false;
+    // An instant answer means no prompt was shown, so leaving counts again straight away.
+    if (Date.now() - asked < 400) picking = 0; else endPick();
+  }
+  if (S.open !== peer) return stopMic();
   const mime = VC.pickAudioType(t => MediaRecorder.isTypeSupported(t));
   const r = new MediaRecorder(recStream, mime ? { mimeType: mime } : {});
   rec = r; recChunks = []; recPeer = peer; recStart = Date.now();
   r.ondataavailable = e => { if (e.data?.size) recChunks.push(e.data); };
   r.start();
   $("mic").classList.add("rec");
-  setTimeout(stopVoice, VC.MAX_VOICE_MS); // longest allowed recording
+  recTimer = setTimeout(stopVoice, VC.MAX_VOICE_MS); // longest allowed recording
+}
+function stopMic() { recStream?.getTracks().forEach(t => t.stop()); recStream = null; }
+// Leaving the app or the chat throws the recording away and switches the microphone off.
+function cancelVoice() {
+  const r = rec; if (!r) return; rec = null;
+  clearTimeout(recTimer); $("mic").classList.remove("rec");
+  r.onstop = null; r.stop(); stopMic();
 }
 async function stopVoice() {
   const r = rec; if (!r) return; rec = null;
-  $("mic").classList.remove("rec");
-  const peer = recPeer, ms = Date.now() - recStart, mime = r.mimeType || "audio/webm";
+  clearTimeout(recTimer); $("mic").classList.remove("rec");
+  const peer = recPeer, ms = Math.min(Date.now() - recStart, VC.MAX_VOICE_MS), mime = r.mimeType || "audio/webm";
   await new Promise(res => { r.onstop = res; r.stop(); });
-  recStream?.getTracks().forEach(t => t.stop()); recStream = null;
+  stopMic();
   const fileId = rid();
   let body;
   try { body = VC.voiceBody({ fileId, ms, mime }); } catch (err) { return toast(err.message); }
@@ -1007,10 +1031,10 @@ async function stopVoice() {
   try { await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes)); }
   catch { return toast("Couldn't send the voice message. Try again."); }
   S.forceBottom = true;
-  send(peer, body);
+  send(peer, withTimer(peer, body));
 }
 const voiceLabel = b => `\u25B6 Voice message \u00B7 ${Math.max(1, Math.round(Number(b.dataset.ms) / 1000))}s`;
-$("msgs").addEventListener("click", e => { const b = e.target.closest(".vp"); if (b) playVoice(b); });
+$("msgs").addEventListener("click", e => { const b = e.target.closest(".vp"); if (b) playVoice(b); const ph = e.target.closest(".ph"); if (ph) loadPhoto(ph); });
 async function playVoice(b) {
   if (b.dataset.busy) return; b.dataset.busy = "1";
   try {
@@ -1027,6 +1051,63 @@ async function playVoice(b) {
   finally { delete b.dataset.busy; }
 }
 
+// ---------------- photos ----------------
+// Choosing a photo or answering Android's microphone prompt briefly takes the screen away from
+// the app. That must not count as leaving it, or the chat would close before anything is sent.
+const PICK_MS = 2 * 60 * 1000;
+let picking = 0, pickPeer = null;
+const startPick = () => { picking = Date.now(); };
+const endPick = () => { const mine = picking; setTimeout(() => { if (picking === mine) picking = 0; }, 1500); };
+const photoUrls = new Map(); // fileId -> object URL of a photo already opened
+$("attach").addEventListener("click", () => { pickPeer = S.open; startPick(); $("photo-file").click(); });
+$("camera").addEventListener("click", () => { pickPeer = S.open; startPick(); $("photo-cam").click(); });
+for (const i of ["photo-file", "photo-cam"]) $(i).addEventListener("cancel", endPick);
+$("photo-file").addEventListener("change", e => sendPhoto(e.target.files[0], e.target));
+$("photo-cam").addEventListener("change", e => sendPhoto(e.target.files[0], e.target));
+async function sendPhoto(file, input) {
+  input.value = "";
+  const peer = pickPeer || S.open, p = peer && S.pairs.get(peer); pickPeer = null; endPick(); if (!p || !file) return;
+  try {
+    const smaller = S.settings.smaller !== false;
+    let bytes, mime = file.type, w, h;
+    if (smaller) {
+      // Redrawing the photo on a canvas drops its metadata (including location) and caps its size.
+      const img = await createImageBitmap(file);
+      const size = PH.fitSize(img.width, img.height);
+      const c = document.createElement("canvas"); c.width = size.w; c.height = size.h;
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, size.w, size.h); // JPEG has no transparency
+      g.drawImage(img, 0, 0, size.w, size.h);
+      img.close?.();
+      const blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.85));
+      if (!blob) throw new Error("Couldn't prepare that photo.");
+      bytes = new Uint8Array(await blob.arrayBuffer()); mime = "image/jpeg"; w = size.w; h = size.h;
+    } else {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      const img = await createImageBitmap(file); w = img.width; h = img.height; img.close?.();
+    }
+    const fileId = rid();
+    const body = PH.photoBody({ fileId, mime, w, h, bytes: bytes.length });
+    await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes));
+    S.forceBottom = true;
+    send(peer, withTimer(peer, body));
+  } catch (err) {
+    toast(err && err.message && /image|100 MB|prepare/.test(err.message) ? err.message : "Couldn't send that photo. Try again.");
+  } finally { native("photoDone"); }
+}
+async function loadPhoto(b) {
+  if (b.dataset.busy) return; b.dataset.busy = "1";
+  try {
+    const p = S.pairs.get(S.open); if (!p) return;
+    const bytes = await V.openBlob(p.key, b.dataset.photo, await S.B.files.get(b.dataset.photo));
+    const img = document.createElement("img");
+    img.className = "ph-img"; img.alt = "Photo";
+    img.src = URL.createObjectURL(new Blob([bytes], { type: b.dataset.mime }));
+    img.style.aspectRatio = b.style.aspectRatio;
+    photoUrls.set(b.dataset.photo, img.src);
+    b.replaceWith(img);
+  } catch { toast("Couldn't open this photo."); }
+  finally { delete b.dataset.busy; }
+}
 $("composer").onsubmit = e => {
   e.preventDefault();
   const peer = S.open, x = $("draft").value.trim(); if (!peer || !x) return;
@@ -1080,6 +1161,8 @@ window.veilBack = () => {
 };
 // Minimizing Veil locks hidden chats at once and returns to the main chat list.
 window.veilPause = () => {
+  if (Date.now() - picking < PICK_MS) return; // a picker or permission prompt is on top
+  cancelVoice();
   SD?.pause();
   if (coverOn()) return frontOn(true); // leaving the app always returns to Sudoku
   $("shield").hidden = false;
@@ -1091,6 +1174,10 @@ window.veilPause = () => {
   stopTyping(); setPresence();
 };
 window.veilResume = () => {
+  if (picking) {
+    if (Date.now() - picking < PICK_MS) { endPick(); applySecure(); return; }
+    picking = 0; window.veilPause(); // gone too long: treat it as having left
+  }
   if (S.vaultOpen || S.inVault) lockVault(true, true); // safety net if a pause was missed
   applySecure();
   $("shield").hidden = true; if (S.open && !S.front) markRead(S.open); setPresence(); if (S.entered) setupPush();
@@ -1140,12 +1227,13 @@ function msgMenu(el) {
   const peer = S.open, id = el.dataset.mid, from = el.dataset.from;
   const it = S.chats.get(peer)?.items.find(i => i.id === id && i.from === from); if (!it) return;
   el.classList.add("sel");
-  const mine = from === S.me, text = it.body?.x || "";
+  const mine = from === S.me, text = bodyText(it.body), plain = !["img", "voice"].includes(it.body?.t);
   const ps = S.chats.get(peer)?.peerState;
   const status = mine ? (S.pending.get(id) === "failed" ? "Not sent" : S.pending.get(id) ? "Sending" : ps && S.settings.receipts !== false && ps.rd >= it.ts ? "Read" : ps && ps.dl >= it.ts ? "Delivered" : "Sent") : "Received";
   openSheet(`<p class="muted small" style="margin-bottom:6px">${esc(status)} · ${esc(fmtDay(it.ts))}, ${esc(fmtTime(it.ts))}${it.body?.e ? ` · disappears after ${esc(ttlName(it.body.e))}` : ""}</p>
     <div class="acts-list">
-      ${!it.del && !it.bad ? `<button class="act" data-act="reply">${ico("reply")}<span>Reply</span></button><button class="act" data-act="copy">${ico("copy")}<span>Copy text</span></button>` : ""}
+      ${!it.del && !it.bad ? `<button class="act" data-act="reply">${ico("reply")}<span>Reply</span></button>` : ""}
+      ${!it.del && !it.bad && plain ? `<button class="act" data-act="copy">${ico("copy")}<span>Copy text</span></button>` : ""}
       ${mine && !it.del ? `<button class="act red" data-act="del">${ico("trash")}<span>Delete for everyone</span></button>` : ""}
       ${mine && S.pending.get(id) === "failed" ? `<button class="act" data-act="retry">${ico("send")}<span>Try sending again</span></button>` : ""}
     </div>`, {
@@ -1604,6 +1692,7 @@ function settingsSheet() {
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
       ${tog(s.online !== false, "online", "Online status & typing", "Let people see when you're here")}
       ${tog(s.secure !== false, "secure", "Block screenshots", "Hidden chats only. Normal chats and Sudoku can always be screenshotted")}
+      ${tog(s.smaller !== false, "smaller", "Send smaller copies", "Photos are resized to 1920 px and cleaned of location data before sending. Turn off to send full size")}
       ${tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
     ${notifyRows}
@@ -1634,6 +1723,7 @@ function settingsSheet() {
     receipts: () => { s.receipts = s.receipts === false; saveSettings(); S.pairs.forEach((_, id) => { if (S.chats.get(id)?.maxIn) saveState(id); }); settingsSheet(); render(); },
     online: () => { s.online = s.online === false; saveSettings(); setPresence(); settingsSheet(); },
     secure: () => { s.secure = s.secure === false; saveSettings(); applySecure(); settingsSheet(); },
+    smaller: () => { s.smaller = s.smaller === false; saveSettings(); settingsSheet(); },
     fontUp: () => { s.textScale = clampScale((s.textScale || 1) + 0.1); saveSettings(); applyAppearance(); settingsSheet(); },
     fontDown: () => { s.textScale = clampScale((s.textScale || 1) - 0.1); saveSettings(); applyAppearance(); settingsSheet(); },
     colorReset: () => { delete s.textColor; delete s.bgColor; saveSettings(); applyAppearance(); settingsSheet(); },

@@ -12,10 +12,12 @@ import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -24,6 +26,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.FileProvider;
 
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.messaging.FirebaseMessaging;
@@ -31,6 +34,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,10 +61,14 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFY = 7;
     private static final int REQ_MIC = 8;
     private PermissionRequest pendingMic;
+    private static final int REQ_FILE = 9;
+    private ValueCallback<Uri[]> pendingFile;
+    private boolean pendingCamera;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        cameraFile().delete();
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(debuggable);
 
@@ -74,7 +82,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
+        s.setAllowContentAccess(true); // lets the page read the photo the person picks or takes
         s.setSupportMultipleWindows(false);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -96,6 +104,33 @@ public class MainActivity extends Activity {
                 }
                 pendingMic = req;
                 requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, REQ_MIC);
+            }
+
+            // Without this the page's photo and camera buttons do nothing on Android.
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (pendingFile != null) pendingFile.onReceiveValue(null);
+                pendingFile = callback;
+                pendingCamera = params.isCaptureEnabled();
+                try {
+                    Intent i;
+                    if (pendingCamera) {
+                        File photo = cameraFile();
+                        photo.getParentFile().mkdirs();
+                        photo.delete();
+                        Uri out = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".camera", photo);
+                        i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out);
+                        i.setClipData(ClipData.newRawUri("", out));
+                        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } else {
+                        i = params.createIntent();
+                    }
+                    startActivityForResult(i, REQ_FILE);
+                } catch (Exception e) {
+                    pendingFile = null;
+                    return false;
+                }
+                return true;
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -201,6 +236,28 @@ public class MainActivity extends Activity {
         MIME.put("json", "application/json");
     }
 
+    /** Where the camera writes a photo for sending; removed as soon as the app has read it. */
+    private File cameraFile() {
+        return new File(getCacheDir(), "camera/photo.jpg");
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != REQ_FILE || pendingFile == null) return;
+        Uri[] picked = null;
+        if (pendingCamera) {
+            File photo = cameraFile();
+            if (result == RESULT_OK && photo.length() > 0) {
+                picked = new Uri[]{FileProvider.getUriForFile(this, getPackageName() + ".camera", photo)};
+            }
+        } else {
+            picked = WebChromeClient.FileChooserParams.parseResult(result, data);
+        }
+        pendingFile.onReceiveValue(picked);
+        pendingFile = null;
+    }
+
     private WebResourceResponse asset(String path) {
         if (path == null || path.contains("..")) return notFound();
         String p = path.startsWith("/") ? path.substring(1) : path;
@@ -215,7 +272,7 @@ public class MainActivity extends Activity {
             h.put("X-Content-Type-Options", "nosniff");
             if (mime.equals("text/html")) {
                 h.put("Content-Security-Policy",
-                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
+                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; " +
                         "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.cloudfunctions.net https://*.run.app; frame-src 'none'; object-src 'none'; base-uri 'none'");
             }
             r.setResponseHeaders(h);
@@ -330,6 +387,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String notifyStatus() {
             return notifyState();
+        }
+
+        /** The page has finished with a camera photo: remove it from the phone. */
+        @JavascriptInterface
+        public void photoDone() {
+            cameraFile().delete();
         }
 
         /** Shows Android's notification permission prompt once (Android 13+). */

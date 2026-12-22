@@ -319,6 +319,10 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
     <div class="reqbar" id="reqbar" hidden><span id="req-text"></span><div><button class="btn pri" id="req-add">Add to contacts</button><button class="btn ghost" id="req-block">Block</button></div></div>
     <form class="composer" id="composer" hidden autocomplete="off">
       <div class="box"><textarea id="draft" rows="1" placeholder="Message" aria-label="Message" maxlength="4000"></textarea><span class="ttl" id="ttl-ind" hidden title="Disappearing messages on"><svg class="i" style="width:18px;height:18px"><use href="#i-timer"/></svg></span></div>
+      <button class="mic" id="attach" type="button" aria-label="Send a photo"><svg class="i"><use href="#i-clip"/></svg></button>
+      <button class="mic" id="camera" type="button" aria-label="Take a photo"><svg class="i"><use href="#i-cam"/></svg></button>
+      <input type="file" id="photo-file" accept="image/*" hidden>
+      <input type="file" id="photo-cam" accept="image/*" capture="environment" hidden>
       <button class="mic" id="mic" type="button" aria-label="Record voice message"><svg class="i"><use href="#i-mic"/></svg></button>
       <button class="send" id="send" type="submit" aria-label="Send" disabled><svg class="i"><use href="#i-send"/></svg></button>
     </form>
@@ -327,6 +331,8 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 
 <style>
 .mic{flex:none;width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:var(--muted);display:grid;place-items:center;cursor:pointer}
+.ph{display:block;min-width:160px;min-height:120px;max-width:240px;width:100%;border:0;border-radius:14px;background:rgba(127,127,127,.15);color:inherit;font:inherit;cursor:pointer;padding:0}
+.ph-img{display:block;max-width:240px;max-height:320px;border-radius:14px}
 .mic.rec{color:#e5484d;animation:micpulse 1s infinite}
 @keyframes micpulse{50%{opacity:.4}}
 .vp{background:none;border:0;color:inherit;font:inherit;padding:4px 0;cursor:pointer;text-align:left}
@@ -457,6 +463,8 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="18.5" r="1.2"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h12M12 6l6 6-6 6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 3.4a3.7 3.7 0 0 1 5.2 5.2L9.7 17a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
   <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
