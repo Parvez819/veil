@@ -58,6 +58,15 @@ jobs:
           VEIL_KEY_PASSWORD: ${{ secrets.VEIL_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon -PveilVersionCode=${{ github.run_number }} -PveilVersionName=1.0.${{ github.run_number }}
 
+      # Shows what the finished APK really asks Android for, and stops the build if the microphone is missing.
+      - name: Check the permissions in the APK
+        run: |
+          AAPT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          PERMS=$("$AAPT" dump permissions "$APK" | sed -n "s/^uses-permission: name='\(.*\)'.*/\1/p" | tr '\n' ' ')
+          echo "::notice title=APK permissions::$PERMS"
+          echo "$PERMS" | grep -q android.permission.RECORD_AUDIO
+
       # Builds from other branches are for trying out: kept with the run, never published.
       - name: Keep the test APK
         if: github.ref != 'refs/heads/main'
