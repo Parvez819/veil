@@ -331,8 +331,12 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 
 <style>
 .mic{flex:none;width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:var(--muted);display:grid;place-items:center;cursor:pointer}
-.ph{display:block;min-width:160px;min-height:120px;max-width:240px;width:100%;border:0;border-radius:14px;background:rgba(127,127,127,.15);color:inherit;font:inherit;cursor:pointer;padding:0}
-.ph-img{display:block;max-width:240px;max-height:320px;border-radius:14px}
+.ph{display:block;max-width:100%;border:0;border-radius:14px;background:rgba(127,127,127,.15);color:inherit;font:inherit;cursor:pointer;padding:0}
+.ph-img{display:block;max-width:100%;height:auto;border-radius:14px;object-fit:cover;cursor:pointer;-webkit-touch-callout:none}
+#viewer{position:fixed;inset:0;z-index:24;background:#000;overflow:hidden;touch-action:none}
+#viewer[hidden]{display:none}
+#viewer img{display:block;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;pointer-events:none}
+#viewer button{position:absolute;top:max(12px,env(safe-area-inset-top));right:12px;width:44px;height:44px;border:0;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;font:28px/1 system-ui,sans-serif;cursor:pointer}
 .mic.rec{color:#e5484d;animation:micpulse 1s infinite}
 @keyframes micpulse{50%{opacity:.4}}
 .vp{background:none;border:0;color:inherit;font:inherit;padding:4px 0;cursor:pointer;text-align:left}
@@ -449,6 +453,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 <div id="scrim" hidden></div>
 <div id="sheet" class="sheet" role="dialog" aria-modal="true" hidden></div>
 <div id="shield" hidden><div class="mark">Veil<i></i></div></div>
+<div id="viewer" role="dialog" aria-modal="true" aria-label="Photo" hidden><img id="viewer-img" alt="Photo"><button id="viewer-close" type="button" aria-label="Close photo">&times;</button></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">

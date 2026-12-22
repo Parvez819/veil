@@ -66,6 +66,7 @@ jobs:
           PERMS=$("$AAPT" dump permissions "$APK" | sed -n "s/^uses-permission: name='\(.*\)'.*/\1/p" | tr '\n' ' ')
           echo "::notice title=APK permissions::$PERMS"
           echo "$PERMS" | grep -q android.permission.RECORD_AUDIO
+          echo "$PERMS" | grep -q android.permission.MODIFY_AUDIO_SETTINGS
 
       # Builds from other branches are for trying out: kept with the run, never published.
       - name: Keep the test APK

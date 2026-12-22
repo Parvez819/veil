@@ -1,10 +1,12 @@
 package app.veil.chat;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.res.Configuration;
@@ -26,6 +28,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import com.google.firebase.FirebaseApp;
@@ -61,6 +64,15 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFY = 7;
     private static final int REQ_MIC = 8;
     private PermissionRequest pendingMic;
+    private static final int REQ_MIC_ASK = 10;
+    // Home or Recents pressed. The web side only acts on it while a picker or prompt is on top.
+    private final BroadcastReceiver homeKey = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String why = intent.getStringExtra("reason");
+            if ("homekey".equals(why) || "recentapps".equals(why)) tellLeft();
+        }
+    };
     private static final int REQ_FILE = 9;
     private ValueCallback<Uri[]> pendingFile;
     private boolean pendingCamera;
@@ -154,6 +166,7 @@ public class MainActivity extends Activity {
         if (web.getUrl() == null) web.loadUrl(START);
 
         current = new WeakReference<>(this);
+        ContextCompat.registerReceiver(this, homeKey, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS), ContextCompat.RECEIVER_EXPORTED);
         Notify.ensureChannel(this);
         fetchPushToken();
         takeOpenExtra(getIntent());
@@ -201,10 +214,19 @@ public class MainActivity extends Activity {
             if (ok) req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE}); else req.deny();
             return;
         }
+        if (code == REQ_MIC_ASK) {
+            boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            web.evaluateJavascript("window.veilMic && window.veilMic(" + ok + ")", null);
+            return;
+        }
         if (code != REQ_NOTIFY) return;
         final String st = notifyState();
         web.evaluateJavascript("window.veilNotifyState && window.veilNotifyState('" + st + "')", null);
         if ("on".equals(st)) fetchPushToken();
+    }
+
+    private void tellLeft() {
+        if (web != null) web.evaluateJavascript("window.veilLeft && window.veilLeft()", null);
     }
 
     private void takeOpenExtra(Intent i) {
@@ -217,6 +239,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // Opening the app again from its icon closes any picker on top: that counts as having left.
+        tellLeft();
         setIntent(intent);
         takeOpenExtra(intent);
         if (pendingOpen != null) {
@@ -389,6 +413,28 @@ public class MainActivity extends Activity {
             return notifyState();
         }
 
+        @JavascriptInterface
+        public String micState() {
+            return checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED ? "granted" : "ask";
+        }
+
+        @JavascriptInterface
+        public boolean askMic() {
+            runOnUiThread(() -> requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, REQ_MIC_ASK));
+            return true;
+        }
+
+        /** This app's page in Android settings, where permissions can be switched on. */
+        @JavascriptInterface
+        public boolean openAppSettings() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+                } catch (Exception ignored) { }
+            });
+            return true;
+        }
+
         /** The page has finished with a camera photo: remove it from the phone. */
         @JavascriptInterface
         public void photoDone() {
@@ -489,6 +535,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try { unregisterReceiver(homeKey); } catch (Exception ignored) { }
         if (web != null) web.destroy();
         super.onDestroy();
     }

@@ -82,17 +82,29 @@ log("two phones connected");
 const png = (w, h) => A.evaluate(([w, h]) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d"); x.fillStyle = "#c33"; x.fillRect(0, 0, w, h); return c.toDataURL("image/png").split(",")[1]; }, [w, h]);
 const big = Buffer.from(await png(2400, 1200), "base64");
 const file = { name: "p.png", mimeType: "image/png", buffer: big };
+// Photos show by themselves: nothing is tapped here.
 const openLast = async p => {
-  await p.waitForSelector("#msgs .ph", { timeout: 8000 });
-  await p.locator("#msgs .ph").last().click();
-  await p.waitForFunction(() => { const i = [...document.querySelectorAll("#msgs .ph, #msgs img.ph-img")].at(-1); return i && i.tagName === "IMG" && i.complete && i.naturalWidth > 0; /* newest */ }, null, { timeout: 8000 });
+  await p.waitForFunction(() => { const i = [...document.querySelectorAll("#msgs .ph, #msgs img.ph-img")].at(-1); return i && i.tagName === "IMG" && i.complete && i.naturalWidth > 0; }, null, { timeout: 8000 });
   return p.evaluate(() => { const i = [...document.querySelectorAll("#msgs img.ph-img")].at(-1); return [i.naturalWidth, i.naturalHeight]; });
 };
 
 await A.waitForTimeout(1600); const before = pings.length;
 await A.setInputFiles("#photo-file", file);
 assert.deepEqual(await openLast(B), [1920, 960], "received photo is the smaller copy");
-log("photo sent, opened, resized to 1920");
+log("photo sent, shown without tapping, resized to 1920");
+
+// tap to enlarge; Back and the close button shut it and stay in the chat
+await B.locator("#msgs img.ph-img").last().click();
+await B.waitForSelector("#viewer:not([hidden]) img");
+const big1 = await B.locator("#viewer img").boundingBox();
+assert.ok(big1.width >= 385, "enlarged photo fills the screen width");
+await B.dblclick("#viewer");
+await B.waitForFunction(() => document.querySelector("#viewer img").getBoundingClientRect().width > 700);
+assert.equal(await B.evaluate(() => window.veilBack()), true);
+assert.ok(await B.isHidden("#viewer") && await B.isVisible("#composer"), "Back closes the photo only");
+await B.locator("#msgs img.ph-img").last().click(); await B.click("#viewer-close");
+assert.ok(await B.isHidden("#viewer"));
+log("photo enlarges and zooms");
 await A.waitForTimeout(1600); assert.ok(pings.length > before, "a photo sends a notification");
 const stored = await A.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("mfile:")).map(k => atob(localStorage.getItem(k)).slice(0, 8)));
 assert.equal(stored.length, 1); assert.ok(!stored[0].startsWith("\xff\xd8") && !stored[0].includes("PNG"), "server copy is scrambled");
@@ -123,16 +135,81 @@ assert.ok(await isCovered(A), "away too long while picking returns to Sudoku");
 await unlock(A); await A.click("#list .row[data-peer]");
 log("picker keeps the chat; leaving still covers");
 
+// pressing Home on top of the picker (reported by Android) switches to Sudoku at once
+const chooser3 = A.waitForEvent("filechooser");
+await A.click("#attach"); await chooser3;
+await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
+assert.ok(await isCovered(A), "Home during a pick covers at once");
+await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
+// and staying away more than 20 seconds does too, without waiting for the return
+const chooser4 = A.waitForEvent("filechooser");
+await A.click("#attach"); await chooser4;
+await A.evaluate(() => window.veilPause());
+await A.waitForTimeout(17000); assert.ok(!(await isCovered(A)), "still in the chat before 20 s");
+await A.waitForTimeout(5000); assert.ok(await isCovered(A), "covered after 20 s away");
+await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
+log("Home or 20 seconds away returns to Sudoku");
+
+// a photo picked after the app switched to Sudoku is still sent, without showing anything over it
+const sentBefore = await B.locator("#msgs .ph, #msgs img.ph-img").count();
+const late = A.waitForEvent("filechooser");
+await A.click("#attach"); const picker = await late;
+await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
+await picker.setFiles(file);
+await B.waitForFunction(n => document.querySelectorAll("#msgs .ph, #msgs img.ph-img").length === n + 1, sentBefore, { timeout: 10000 });
+assert.ok(await isCovered(A), "Sudoku stays on screen while it sends");
+assert.ok(!(await A.evaluate(() => document.querySelector("#toast").classList.contains("on"))), "no message over Sudoku");
+// and a problem with one is only reported after unlocking
+await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
+const late2 = A.waitForEvent("filechooser");
+await A.click("#attach"); const picker2 = await late2;
+await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
+await picker2.setFiles({ name: "bad.png", mimeType: "image/png", buffer: Buffer.from("not a picture") });
+await A.waitForTimeout(1500);
+assert.ok(!(await A.evaluate(() => document.querySelector("#toast").classList.contains("on"))), "error held back while covered");
+await A.evaluate(() => window.veilResume()); await unlock(A);
+await A.waitForFunction(() => document.querySelector("#toast").classList.contains("on") && /photo/i.test(document.querySelector("#toast").textContent), null, { timeout: 4000 });
+await A.click("#list .row[data-peer]");
+log("late photo sent from behind Sudoku; errors wait for unlock");
+
+// a long press on a photo gives the message menu, not the full-screen view
+const shotBox = await B.locator("#msgs img.ph-img").last().boundingBox();
+await B.mouse.move(shotBox.x + 20, shotBox.y + 20); await B.mouse.down(); await B.waitForTimeout(800); await B.mouse.up();
+assert.ok(await B.isVisible("#sheet") && await B.isHidden("#viewer"), "long press opens the menu only");
+await B.evaluate(() => window.veilBack());
+log("long press still gives the message menu");
+
+// a refused microphone: Android showed no question, so the settings page opens
+await A.evaluate(() => { window.__mic = "ask"; window.__settings = 0; window.VeilNative.micState = () => "ask"; window.VeilNative.askMic = () => true; window.VeilNative.openAppSettings = () => { window.__settings++; return true; }; });
+await A.click("#mic"); await A.evaluate(() => window.veilMic(false));
+assert.equal(await A.evaluate(() => window.__settings), 1, "settings opened after an instant refusal");
+await A.evaluate(() => window.veilPause());
+assert.ok(await isCovered(A), "going to Android settings counts as leaving at once");
+await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
+await A.click("#mic"); await A.waitForTimeout(900); await A.evaluate(() => window.veilMic(false));
+assert.equal(await A.evaluate(() => window.__settings), 1, "a person who said no is not sent to settings");
+await A.evaluate(() => { window.VeilNative.micState = () => "granted"; });
+await A.waitForTimeout(1700);
+log("refused microphone handled");
+
 // Send smaller copies off: full size
 await A.click("#chat-back"); await A.click("#btn-settings");
 await A.click('#sheet [data-act="smaller"]'); await A.evaluate(() => window.veilBack());
 await A.click("#list .row[data-peer]");
+const nOff = await B.locator("#msgs .ph, #msgs img.ph-img").count();
 await A.setInputFiles("#photo-file", file);
-await B.waitForFunction(() => document.querySelectorAll("#msgs .ph, #msgs img.ph-img").length === 3, null, { timeout: 8000 });
+await B.waitForFunction(n => document.querySelectorAll("#msgs .ph, #msgs img.ph-img").length === n + 1, nOff, { timeout: 8000 });
 assert.deepEqual(await openLast(B), [2400, 1200], "full size when smaller copies is off");
 log("full-size send with the setting off");
 
-// voice
+// voice: the first tap asks Android for the microphone and must not lose the chat
+await A.evaluate(() => { window.__mic = "ask"; window.__asked = 0; window.VeilNative.micState = () => window.__mic; window.VeilNative.askMic = () => { window.__asked++; return true; }; });
+await A.click("#mic");
+assert.equal(await A.evaluate(() => window.__asked), 1, "Android is asked for the microphone");
+await A.evaluate(() => { window.veilPause(); window.__mic = "granted"; window.veilMic(true); window.veilResume(); });
+assert.ok(!(await isCovered(A)) && await A.isVisible("#composer") && (await A.$("#mic.rec")) === null, "chat stays open after the prompt");
+await A.waitForTimeout(2000);
+log("microphone prompt handled");
 const voices = () => B.locator("#msgs .vp").count();
 await A.click("#mic"); await A.waitForSelector("#mic.rec"); await A.waitForTimeout(1200); await A.click("#mic");
 await B.waitForSelector("#msgs .vp", { timeout: 8000 });

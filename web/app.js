@@ -908,8 +908,8 @@ function drawChat() {
       const q = r ? `<span class="q"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
       inner = it.body?.t === "img"
         ? photoUrls.has(it.body.f)
-          ? `<img class="ph-img" alt="Photo" src="${photoUrls.get(it.body.f)}" style="aspect-ratio:${Number(it.body.w) || 4}/${Number(it.body.h) || 3}">`
-          : `<button class="ph" type="button" data-photo="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" style="aspect-ratio:${Number(it.body.w) || 4}/${Number(it.body.h) || 3}">Photo · tap to open</button>`
+          ? `<img class="ph-img" alt="Photo" draggable="false" data-id="${esc(it.body.f)}" src="${photoUrls.get(it.body.f)}" style="${photoBox(it.body)}">`
+          : `<button class="ph" type="button" data-photo="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" style="${photoBox(it.body)}">${photoFailed.has(it.body.f) ? "Photo · tap to retry" : "Loading photo…"}</button>`
         : it.body?.t === "voice"
         ? `<button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button>`
         : q + linkify(it.body.x || "");
@@ -926,6 +926,10 @@ function drawChat() {
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const switched = lastChatPeer !== peer;
   box.innerHTML = html; lastChatHtml = html; lastChatPeer = peer;
+  photoWatch.disconnect();
+  for (const b of box.querySelectorAll(".ph")) if (!photoFailed.has(b.dataset.photo)) photoWatch.observe(b);
+  // A photo that was deleted or has disappeared must not stay on screen.
+  if (!$("viewer").hidden && !items.some(it => !it.del && it.body?.f === $("viewer").dataset.id)) closeViewer();
   if (switched || near || S.forceBottom) { box.scrollTop = box.scrollHeight; S.forceBottom = false; }
 }
 
@@ -942,7 +946,7 @@ function openChat(id) {
 }
 function closeChat() {
   if (S.open) { const v = $("draft").value; if (v.trim()) S.drafts.set(S.open, v); else S.drafts.delete(S.open); }
-  stopTyping(); cancelVoice();
+  stopTyping(); cancelVoice(); closeViewer();
   S.open = null; S.reply = null; $("app").classList.remove("in-chat"); render();
 }
 $("chat-back").onclick = closeChat;
@@ -989,18 +993,28 @@ let rec = null, recChunks = [], recStart = 0, recPeer = null, recStream = null, 
 // Disappearing messages apply to attachments too.
 const withTimer = (peer, body) => { const ttl = S.chats.get(peer)?.ttl; return ttl ? { ...body, e: ttl } : body; };
 $("mic").addEventListener("click", () => (rec ? stopVoice() : startVoice()));
+let micAsked = 0;
+window.veilMic = ok => {
+  endPick();
+  if (ok) return toast("Microphone allowed. Tap the mic to record.");
+  // An instant refusal means Android showed no question, so take the person to the setting.
+  if (Date.now() - micAsked < 700) {
+    picking = 0; stopAway(); // going to Android settings is leaving the app
+    if (native("openAppSettings")) return toast("Open Permissions, then allow Microphone.", 4500);
+  }
+  toast("Microphone not allowed. Tap the mic to try again.");
+};
 async function startVoice() {
   const peer = S.open; if (recAsking || !peer || !S.pairs.get(peer)) return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return toast("Recording isn't available on this device.");
-  recAsking = true; startPick();
-  const asked = Date.now();
+  // The Android app asks for the permission itself, before the page touches the microphone.
+  if (native("micState") === "ask") { startPick(); micAsked = Date.now(); native("askMic"); return; }
+  recAsking = true;
   try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { return toast("Allow the microphone to send voice messages."); }
-  finally {
-    recAsking = false;
-    // An instant answer means no prompt was shown, so leaving counts again straight away.
-    if (Date.now() - asked < 400) picking = 0; else endPick();
+  catch (err) {
+    return toast(err?.name === "NotAllowedError" ? "Allow the microphone to send voice messages." : "Couldn't start the microphone. Try again.");
   }
+  finally { recAsking = false; }
   if (S.open !== peer) return stopMic();
   const mime = VC.pickAudioType(t => MediaRecorder.isTypeSupported(t));
   const r = new MediaRecorder(recStream, mime ? { mimeType: mime } : {});
@@ -1034,7 +1048,12 @@ async function stopVoice() {
   send(peer, withTimer(peer, body));
 }
 const voiceLabel = b => `\u25B6 Voice message \u00B7 ${Math.max(1, Math.round(Number(b.dataset.ms) / 1000))}s`;
-$("msgs").addEventListener("click", e => { const b = e.target.closest(".vp"); if (b) playVoice(b); const ph = e.target.closest(".ph"); if (ph) loadPhoto(ph); });
+$("msgs").addEventListener("click", e => {
+  if (e.defaultPrevented) return; // the end of a long press
+  const b = e.target.closest(".vp"); if (b) playVoice(b);
+  const ph = e.target.closest(".ph"); if (ph) loadPhoto(ph);
+  const img = e.target.closest(".ph-img"); if (img) openViewer(img);
+});
 async function playVoice(b) {
   if (b.dataset.busy) return; b.dataset.busy = "1";
   try {
@@ -1053,12 +1072,15 @@ async function playVoice(b) {
 
 // ---------------- photos ----------------
 // Choosing a photo or answering Android's microphone prompt briefly takes the screen away from
-// the app. That must not count as leaving it, or the chat would close before anything is sent.
-const PICK_MS = 2 * 60 * 1000;
-let picking = 0, pickPeer = null;
-const startPick = () => { picking = Date.now(); };
+// the app, so it isn't treated as leaving straight away. It is as soon as the phone reports Home
+// or Recents, or after PICK_MS away. A photo chosen after that is still sent, from behind Sudoku.
+const PICK_MS = 20 * 1000;
+let picking = 0, pickPeer = null, awayAt = 0, awayTimer = 0;
+const stopAway = () => { clearTimeout(awayTimer); awayTimer = 0; awayAt = 0; };
+const startPick = () => { stopAway(); picking = Date.now(); };
 const endPick = () => { const mine = picking; setTimeout(() => { if (picking === mine) picking = 0; }, 1500); };
 const photoUrls = new Map(); // fileId -> object URL of a photo already opened
+const photoLoads = new Set(), photoFailed = new Set();
 $("attach").addEventListener("click", () => { pickPeer = S.open; startPick(); $("photo-file").click(); });
 $("camera").addEventListener("click", () => { pickPeer = S.open; startPick(); $("photo-cam").click(); });
 for (const i of ["photo-file", "photo-cam"]) $(i).addEventListener("cancel", endPick);
@@ -1067,6 +1089,8 @@ $("photo-cam").addEventListener("change", e => sendPhoto(e.target.files[0], e.ta
 async function sendPhoto(file, input) {
   input.value = "";
   const peer = pickPeer || S.open, p = peer && S.pairs.get(peer); pickPeer = null; endPick(); if (!p || !file) return;
+  // Nothing about a chat may show over Sudoku: a problem is reported after unlocking.
+  const fail = msg => { if (S.front) S.lateToast = msg; else toast(msg); };
   try {
     const smaller = S.settings.smaller !== false;
     let bytes, mime = file.type, w, h;
@@ -1091,23 +1115,77 @@ async function sendPhoto(file, input) {
     S.forceBottom = true;
     send(peer, withTimer(peer, body));
   } catch (err) {
-    toast(err && err.message && /image|100 MB|prepare/.test(err.message) ? err.message : "Couldn't send that photo. Try again.");
+    fail(err && err.message && /^(Only image|Files over|Couldn't prepare)/.test(err.message) ? err.message : "Couldn't send that photo. Try again.");
   } finally { native("photoDone"); }
 }
-async function loadPhoto(b) {
-  if (b.dataset.busy) return; b.dataset.busy = "1";
-  try {
-    const p = S.pairs.get(S.open); if (!p) return;
-    const bytes = await V.openBlob(p.key, b.dataset.photo, await S.B.files.get(b.dataset.photo));
-    const img = document.createElement("img");
-    img.className = "ph-img"; img.alt = "Photo";
-    img.src = URL.createObjectURL(new Blob([bytes], { type: b.dataset.mime }));
-    img.style.aspectRatio = b.style.aspectRatio;
-    photoUrls.set(b.dataset.photo, img.src);
-    b.replaceWith(img);
-  } catch { toast("Couldn't open this photo."); }
-  finally { delete b.dataset.busy; }
+// Photos show by themselves as they come into view; a failed one waits for a tap.
+const photoWatch = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { photoWatch.unobserve(e.target); loadPhoto(e.target); } }, { rootMargin: "300px" });
+const photoButtons = id => [...$("msgs").querySelectorAll(".ph")].filter(b => b.dataset.photo === id);
+// The box has the same size before and after loading, so the chat doesn't jump.
+function photoBox(body) {
+  const w = Number(body.w) || 4, h = Number(body.h) || 3;
+  return `width:${Math.max(120, Math.round(Math.min(240, 320 * w / h)))}px;aspect-ratio:${w}/${h}`;
 }
+async function loadPhoto(b) {
+  const id = b.dataset.photo, mime = b.dataset.mime, p = S.pairs.get(S.open);
+  if (!p || photoLoads.has(id) || photoUrls.has(id)) return;
+  photoLoads.add(id); photoFailed.delete(id);
+  for (const x of photoButtons(id)) x.textContent = "Loading photo\u2026";
+  try {
+    const bytes = await V.openBlob(p.key, id, await S.B.files.get(id));
+    photoUrls.set(id, URL.createObjectURL(new Blob([bytes], { type: mime })));
+    for (const x of photoButtons(id)) {
+      const img = document.createElement("img");
+      img.className = "ph-img"; img.alt = "Photo"; img.draggable = false; img.dataset.id = id;
+      img.style.cssText = x.style.cssText; img.src = photoUrls.get(id);
+      x.replaceWith(img);
+    }
+  } catch {
+    photoFailed.add(id);
+    for (const x of photoButtons(id)) x.textContent = "Photo \u00B7 tap to retry";
+  } finally { photoLoads.delete(id); }
+}
+
+// ---------------- full-screen photo ----------------
+let zoom = 1, panX = 0, panY = 0, lastTap = 0, moved = false, pinch = 0;
+const touches = new Map();
+const drawZoom = () => { $("viewer-img").style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`; };
+function setZoom(z) {
+  zoom = Math.min(5, Math.max(1, z));
+  const mx = innerWidth * (zoom - 1) / 2, my = innerHeight * (zoom - 1) / 2;
+  panX = Math.min(mx, Math.max(-mx, panX)); panY = Math.min(my, Math.max(-my, panY));
+  drawZoom();
+}
+function openViewer(img) {
+  $("viewer-img").src = img.src; $("viewer").dataset.id = img.dataset.id;
+  touches.clear(); panX = panY = 0; setZoom(1);
+  $("viewer").hidden = false; $("draft").blur();
+}
+function closeViewer() { if ($("viewer").hidden) return; $("viewer").hidden = true; $("viewer-img").removeAttribute("src"); touches.clear(); }
+$("viewer-close").onclick = closeViewer;
+const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+$("viewer").addEventListener("pointerdown", e => {
+  if (e.target.closest("button")) return;
+  if (!touches.size) moved = false;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 2) { pinch = spread(); moved = true; }
+});
+$("viewer").addEventListener("pointermove", e => {
+  const t = touches.get(e.pointerId); if (!t) return;
+  const dx = e.clientX - t.x, dy = e.clientY - t.y;
+  if (touches.size === 1 && zoom === 1 && Math.abs(dx) + Math.abs(dy) < 8) return;
+  t.x = e.clientX; t.y = e.clientY;
+  if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+  if (touches.size === 2) { const d = spread(); if (pinch) setZoom(zoom * d / pinch); pinch = d; }
+  else { panX += dx; panY += dy; setZoom(zoom); }
+});
+const liftTouch = e => {
+  if (!touches.delete(e.pointerId) || touches.size || moved || e.type === "pointercancel") return;
+  if (Date.now() - lastTap < 300) { lastTap = 0; setZoom(zoom > 1 ? 1 : 2.5); }
+  else lastTap = Date.now();
+};
+$("viewer").addEventListener("pointerup", liftTouch);
+$("viewer").addEventListener("pointercancel", liftTouch);
 $("composer").onsubmit = e => {
   e.preventDefault();
   const peer = S.open, x = $("draft").value.trim(); if (!peer || !x) return;
@@ -1151,6 +1229,7 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("sheet").hidden)
 // Android back button: close the top-most thing; returns false when there's nothing to close.
 window.veilBack = () => {
   if (S.front) return SD.back();
+  if (!$("viewer").hidden) { closeViewer(); return true; }
   if (!$("setcode").hidden) { if (SC.mode === "change") $("setcode").hidden = true; return true; }
   if (S.inGame) { closeGame(); return true; }
   if (!$("sheet").hidden) { closeSheet(); return true; }
@@ -1161,7 +1240,19 @@ window.veilBack = () => {
 };
 // Minimizing Veil locks hidden chats at once and returns to the main chat list.
 window.veilPause = () => {
-  if (Date.now() - picking < PICK_MS) return; // a picker or permission prompt is on top
+  if (Date.now() - picking < PICK_MS) { // a picker or permission prompt is on top
+    if (!awayAt) { awayAt = Date.now(); awayTimer = setTimeout(() => window.veilLeft(), PICK_MS); }
+    return;
+  }
+  leaveApp();
+};
+// The phone reported Home or Recents, or too long has passed, while something of ours was on top.
+window.veilLeft = () => {
+  if (!picking) return;
+  picking = 0; stopAway(); leaveApp();
+};
+function leaveApp() {
+  closeViewer();
   cancelVoice();
   SD?.pause();
   if (coverOn()) return frontOn(true); // leaving the app always returns to Sudoku
@@ -1172,11 +1263,12 @@ window.veilPause = () => {
   if (S.inGame) closeGame();
   const q = $("search-pin"); if (q && q.value) { q.value = ""; q.blur(); render(); }
   stopTyping(); setPresence();
-};
+}
 window.veilResume = () => {
   if (picking) {
-    if (Date.now() - picking < PICK_MS) { endPick(); applySecure(); return; }
-    picking = 0; window.veilPause(); // gone too long: treat it as having left
+    const gone = awayAt ? Date.now() - awayAt : 0;
+    if (gone < PICK_MS) { stopAway(); endPick(); applySecure(); return; }
+    window.veilLeft();
   }
   if (S.vaultOpen || S.inVault) lockVault(true, true); // safety net if a pause was missed
   applySecure();
@@ -1836,6 +1928,7 @@ function frontOff() {
   applySecure(); setPresence(); render();
   const n = D.takeFails();
   if (n) toast(`${n} failed attempt${n === 1 ? "" : "s"} to open since last time`, 4500);
+  else if (S.lateToast) { toast(S.lateToast, 4500); S.lateToast = null; }
   if (S.askNotifyLater) { S.askNotifyLater = false; setTimeout(maybeAskNotify, 1200); }
 }
 // Called by Sudoku's search bar. A wrong code closes the app as if it crashed: no message, ever.
