@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -54,6 +55,8 @@ public class MainActivity extends Activity {
     private static WeakReference<MainActivity> current = new WeakReference<>(null);
     private volatile String pendingOpen = null;
     private static final int REQ_NOTIFY = 7;
+    private static final int REQ_MIC = 8;
+    private PermissionRequest pendingMic;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -79,7 +82,22 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
 
         web.addJavascriptInterface(new Bridge(), "VeilNative");
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            // The page asks for the microphone to record voice messages. Only the
+            // microphone is granted, and only after the user agrees to Android's prompt.
+            @Override
+            public void onPermissionRequest(PermissionRequest req) {
+                boolean mic = false;
+                for (String r : req.getResources()) if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) mic = true;
+                if (!mic) { req.deny(); return; }
+                if (checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED) {
+                    req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    return;
+                }
+                pendingMic = req;
+                requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, REQ_MIC);
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
@@ -141,6 +159,13 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_MIC) {
+            PermissionRequest req = pendingMic; pendingMic = null;
+            if (req == null) return;
+            boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (ok) req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE}); else req.deny();
+            return;
+        }
         if (code != REQ_NOTIFY) return;
         final String st = notifyState();
         web.evaluateJavascript("window.veilNotifyState && window.veilNotifyState('" + st + "')", null);

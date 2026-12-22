@@ -319,12 +319,17 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
     <div class="reqbar" id="reqbar" hidden><span id="req-text"></span><div><button class="btn pri" id="req-add">Add to contacts</button><button class="btn ghost" id="req-block">Block</button></div></div>
     <form class="composer" id="composer" hidden autocomplete="off">
       <div class="box"><textarea id="draft" rows="1" placeholder="Message" aria-label="Message" maxlength="4000"></textarea><span class="ttl" id="ttl-ind" hidden title="Disappearing messages on"><svg class="i" style="width:18px;height:18px"><use href="#i-timer"/></svg></span></div>
+      <button class="mic" id="mic" type="button" aria-label="Record voice message"><svg class="i"><use href="#i-mic"/></svg></button>
       <button class="send" id="send" type="submit" aria-label="Send" disabled><svg class="i"><use href="#i-send"/></svg></button>
     </form>
   </section>
 </main>
 
 <style>
+.mic{flex:none;width:40px;height:40px;border:0;border-radius:50%;background:transparent;color:var(--muted);display:grid;place-items:center;cursor:pointer}
+.mic.rec{color:#e5484d;animation:micpulse 1s infinite}
+@keyframes micpulse{50%{opacity:.4}}
+.vp{background:none;border:0;color:inherit;font:inherit;padding:4px 0;cursor:pointer;text-align:left}
 #scrim{position:fixed;inset:0;background:rgba(8,6,10,.5);z-index:20;animation:fade .2s}
 @keyframes fade{from{opacity:0}}
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:21;max-height:92%;overflow-y:auto;background:var(--panel);color:var(--ink);border-radius:26px 26px 0 0;padding:10px 18px max(22px,env(safe-area-inset-bottom));animation:up .28s cubic-bezier(.2,.9,.3,1);box-shadow:0 -10px 40px rgba(0,0,0,.18)}
@@ -452,6 +457,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="18.5" r="1.2"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h12M12 6l6 6-6 6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
   <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-check2" viewBox="0 0 24 24"><path d="M2.5 12.5L7 17l9.5-9.5"/><path d="M11.5 16l1 1L22 7.5"/></symbol>

@@ -7,6 +7,7 @@ import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification,
   sendPasswordResetEmail, signOut, updateProfile,
 } from "firebase/auth";
+import { getStorage, ref as sref, uploadBytes, getBytes, deleteObject } from "firebase/storage";
 import {
   initializeFirestore, memoryLocalCache, doc, collection, getDoc, setDoc, updateDoc, deleteDoc,
   onSnapshot, query, where, orderBy, limit, getDocs, getDocFromServer,
@@ -120,5 +121,19 @@ export function createBackend(config) {
     set(fields) { const u = cur(); if (!u) return Promise.resolve(); return setDoc(doc(fs, "presence", u.uid), { ...fields, at: Date.now() }).catch(() => {}); },
     watch(id, cb) { return onSnapshot(doc(fs, "presence", id), s => cb(s.exists() ? s.data() : null), () => {}); },
   };
-  return { auth: authApi, db, people, lookup, presence, kind: "firebase" };
+  // Encrypted attachments. Bytes are sealed on the device before they get here (see crypto.js).
+  const MAX_BYTES = 100 * 1024 * 1024;
+  const store = getStorage(app);
+  const files = {
+    async put(fileId, bytes) {
+      if (!cur()) throw { code: "invalid_argument", message: "Sign in first." };
+      if (bytes.length > MAX_BYTES) throw { code: "invalid_argument", message: "File is over 100 MB." };
+      await uploadBytes(sref(store, "chat-files/" + fileId), bytes, { contentType: "application/octet-stream" }).catch(rethrow);
+    },
+    async get(fileId) {
+      return new Uint8Array(await getBytes(sref(store, "chat-files/" + fileId), MAX_BYTES).catch(rethrow));
+    },
+    async remove(fileId) { await deleteObject(sref(store, "chat-files/" + fileId)).catch(rethrow); },
+  };
+  return { auth: authApi, db, people, lookup, presence, files, kind: "firebase" };
 }

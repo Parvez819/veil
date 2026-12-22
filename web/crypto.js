@@ -153,6 +153,26 @@ export async function openMsg(key, meta, rec) {
   return JSON.parse(td.decode(pt));
 }
 
+// ---------- encrypted files (photos and other attachments) ----------
+// Output is IV (12 bytes) followed by AES-GCM ciphertext. The file id is bound in as
+// additional data, so a blob can't be moved under another id.
+function fileAad(fileId) { return te.encode(`veil/f/v1|${fileId}`); }
+
+export async function sealBlob(key, fileId, bytes) {
+  const iv = rand(12);
+  const ct = new Uint8Array(await S.encrypt({ name: "AES-GCM", iv, additionalData: fileAad(fileId) }, key, bytes));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(iv, 0); out.set(ct, 12);
+  return out;
+}
+
+// Throws if the bytes were altered or the file id doesn't match.
+export async function openBlob(key, fileId, sealed) {
+  const iv = sealed.subarray(0, 12);
+  const pt = await S.decrypt({ name: "AES-GCM", iv, additionalData: fileAad(fileId) }, key, sealed.subarray(12));
+  return new Uint8Array(pt);
+}
+
 // ---------- hidden-chat vault ----------
 
 async function pinBits(pin, salt) {

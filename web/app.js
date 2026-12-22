@@ -3,6 +3,7 @@
 // encrypted in crypto.js before it leaves this device.
 import * as V from "./crypto.js";
 import * as D from "./door.js";
+import * as VC from "./voice.js";
 
 export function start(makeBackend, CONFIG, ext = {}) {
 const SD = ext.sudoku || null; // the Sudoku app shown over the messenger once a secret code is set
@@ -902,7 +903,9 @@ function drawChat() {
     else {
       const r = it.body.r;
       const q = r ? `<span class="q"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
-      inner = q + linkify(it.body.x || "");
+      inner = it.body?.t === "voice"
+        ? `<button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button>`
+        : q + linkify(it.body.x || "");
     }
     const meta = `<span class="meta">${it.body?.e ? `<span class="tm">${ico("timer", "width:14px;height:14px")}</span>` : ""}${esc(fmtTime(it.ts))}${me && !it.del ? ticks(it, peer) : ""}</span>`;
     out.push(`<div class="${cls}" data-mid="${esc(it.id)}" data-from="${esc(it.from)}">${inner}${meta}</div>`);
@@ -974,6 +977,56 @@ function autosize() { const t = $("draft"); t.style.height = "auto"; if (t.scrol
 function updateSend() { $("send").disabled = !$("draft").value.trim(); }
 $("draft").addEventListener("input", () => { autosize(); updateSend(); if ($("draft").value) typingNow(); else stopTyping(); });
 $("draft").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && FINE && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
+// ---------------- voice messages ----------------
+let rec = null, recChunks = [], recStart = 0, recPeer = null, recStream = null;
+$("mic").addEventListener("click", () => (rec ? stopVoice() : startVoice()));
+async function startVoice() {
+  const peer = S.open; if (!peer || !S.pairs.get(peer)) return;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return toast("Recording isn't available on this device.");
+  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return toast("Allow the microphone to send voice messages."); }
+  const mime = VC.pickAudioType(t => MediaRecorder.isTypeSupported(t));
+  const r = new MediaRecorder(recStream, mime ? { mimeType: mime } : {});
+  rec = r; recChunks = []; recPeer = peer; recStart = Date.now();
+  r.ondataavailable = e => { if (e.data?.size) recChunks.push(e.data); };
+  r.start();
+  $("mic").classList.add("rec");
+  setTimeout(stopVoice, VC.MAX_VOICE_MS); // longest allowed recording
+}
+async function stopVoice() {
+  const r = rec; if (!r) return; rec = null;
+  $("mic").classList.remove("rec");
+  const peer = recPeer, ms = Date.now() - recStart, mime = r.mimeType || "audio/webm";
+  await new Promise(res => { r.onstop = res; r.stop(); });
+  recStream?.getTracks().forEach(t => t.stop()); recStream = null;
+  const fileId = rid();
+  let body;
+  try { body = VC.voiceBody({ fileId, ms, mime }); } catch (err) { return toast(err.message); }
+  const p = S.pairs.get(peer); if (!p) return;
+  const bytes = new Uint8Array(await new Blob(recChunks, { type: mime }).arrayBuffer());
+  try { await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes)); }
+  catch { return toast("Couldn't send the voice message. Try again."); }
+  S.forceBottom = true;
+  send(peer, body);
+}
+const voiceLabel = b => `\u25B6 Voice message \u00B7 ${Math.max(1, Math.round(Number(b.dataset.ms) / 1000))}s`;
+$("msgs").addEventListener("click", e => { const b = e.target.closest(".vp"); if (b) playVoice(b); });
+async function playVoice(b) {
+  if (b.dataset.busy) return; b.dataset.busy = "1";
+  try {
+    const p = S.pairs.get(S.open); if (!p) return;
+    if (!b.dataset.url) {
+      const bytes = await V.openBlob(p.key, b.dataset.voice, await S.B.files.get(b.dataset.voice));
+      b.dataset.url = URL.createObjectURL(new Blob([bytes], { type: b.dataset.mime }));
+    }
+    const a = new Audio(b.dataset.url);
+    b.textContent = "\u25B6 Playing\u2026";
+    a.onended = () => { b.textContent = voiceLabel(b); };
+    await a.play();
+  } catch { toast("Couldn't play this voice message."); b.textContent = voiceLabel(b); }
+  finally { delete b.dataset.busy; }
+}
+
 $("composer").onsubmit = e => {
   e.preventDefault();
   const peer = S.open, x = $("draft").value.trim(); if (!peer || !x) return;
