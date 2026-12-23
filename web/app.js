@@ -1266,7 +1266,7 @@ $("attach").addEventListener("click", attachSheet);
 const LATE_MS = 10 * 60 * 1000, late = new Map();
 let tray = null, trayKey = "";
 const dropItems = t => { for (const it of t?.items || []) if (it.url) URL.revokeObjectURL(it.url); };
-const cleanPicks = () => { if (!tray && !late.size && !jobs.length) native("photoDone"); };
+const cleanPicks = () => { if (!tray && !late.size && !jobs.length && Date.now() - shrinking > 15000) native("photoDone"); }; // never while a video is still being made smaller
 async function addPicked(peer, files, asked) {
   endPick(); if (!files.length || !peer || !S.pairs.get(peer)) return cleanPicks();
   // Nothing about a chat may show over Sudoku: a problem is reported after unlocking.
@@ -1349,7 +1349,7 @@ function closeTray() { const t = tray; tray = null; dropItems(t); drawTray(); cl
 function stashTray() { if (!tray) return; keepCaption(); tray.at = Date.now(); late.set(tray.peer, tray); tray = null; drawTray(); }
 function unstashTray(peer) {
   for (const [id, t] of late) if (Date.now() - t.at > LATE_MS) { late.delete(id); dropItems(t); }
-  const t = late.get(peer); if (!t) return cleanPicks(); late.delete(peer); tray = t; drawTray();
+  const t = late.get(peer); if (!t) return; late.delete(peer); tray = t; drawTray();
 }
 $("tray-cap").addEventListener("input", keepCaption);
 $("tray-x").onclick = closeTray;

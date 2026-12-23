@@ -159,6 +159,11 @@ await run("10. picked too late", async () => {
   await A.setInputFiles("#photo-file", [red]); await A.waitForSelector("#tray .tt img"); await A.fill("#tray-cap", "half written"); await toCover(A); check("leaving hides an open one", await covered(A) && await A.isHidden("#tray")); await door(A, "482916"); await reopened(A); await openRow(A, "Rohan"); await A.waitForSelector("#tray:not([hidden])"); check("and keeps what you wrote", (await A.inputValue("#tray-cap")) === "half written"); await A.click("#tray-x"); await home(A); await openRow(A, "Rohan"); check("closing it really closes it", await A.isHidden("#tray"));
 });
 
+await run("10b. a video still being made smaller", async () => {
+  const n = async () => (await calls(A, "photoDone")).length; await A.evaluate(() => window.veilShrink(10)); check("shows progress", /10%/.test(await A.textContent("#toast"))); const before = await n();
+  await home(A); await openRow(A, "Rohan"); check("opening a chat doesn't throw it away", (await n()) === before); await A.click("#attach"); await act(A, "video"); check("a second one has to wait", /Still getting/.test(await A.textContent("#toast"))); await A.evaluate(() => window.veilShrink(-1));
+});
+
 await run("11. profile photo", async () => {
   await home(A); await A.click("#btn-settings"); await A.click('#sheet [data-act="face"]'); await A.waitForSelector('#sheet [data-act="pickface"]'); await A.setInputFiles("#face-file", green); await A.waitForSelector("#page .crop"); await shot(A, "k13-crop"); await A.click('#page [data-act="use"]'); await A.waitForSelector("#page", { state: "hidden" });
   await home(B); await B.waitForFunction(() => [...document.querySelectorAll("#list .row")].find(r => r.textContent.includes("Aanya"))?.querySelector("img.av").src.startsWith("data:image/jpeg"), null, { timeout: 15000 }); check("contacts see it in the list", true); await shot(B, "k14-list"); await openRow(B, "Aanya"); check("and in the chat", (await B.getAttribute("#chat-av", "src")).startsWith("data:image/jpeg")); await B.click("#chat-who"); await B.waitForSelector("#page .ct-name"); await shot(B, "k15-contact"); await B.click("#page .av.xl"); check("tap to see it large", await vis(B, "#viewer")); await home(B); await openRow(B, "Aanya");
