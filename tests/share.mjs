@@ -90,10 +90,11 @@ const red = await color(A, "#cc3333"), green = await color(A, "#33aa55", 400, 70
 const clip = { name: "clip.mp4", mimeType: "video/mp4", buffer: fs.readFileSync("tests/fixtures/clip.mp4") };
 const pdf = { name: "Shop bill December.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 " + "bill ".repeat(4000)) };
 const calls = (p, fn) => p.evaluate(f => window.__native.calls.filter(c => c[0] === f), fn);
-const shot = (p, n) => p.waitForTimeout(350).then(() => p.screenshot({ path: `${SHOTS}/${n}.png` }));
+const shot = (p, n) => p.bringToFront().then(() => p.waitForTimeout(700)).then(() => p.screenshot({ path: `${SHOTS}/${n}.png` }));
 
 await run("1. several photos with captions", async () => {
-  await A.click("#attach"); await A.waitForSelector('#sheet [data-act="photos"]'); await shot(A, "k1-attach"); check("four ways to send", await A.locator("#sheet .tile").count() === 4);
+  await A.click("#attach"); await A.waitForSelector('#sheet [data-act="photos"]'); await shot(A, "k1-attach"); check("four ways to send", await A.locator("#sheet .way").count() === 4);
+  const laid = await A.evaluate(() => { const r = [...document.querySelectorAll("#sheet .way")].map(x => x.getBoundingClientRect()), note = document.querySelector("#sheet p").getBoundingClientRect(); return { wide: r.every(x => x.width > 150), clear: note.top >= r[3].bottom && r[2].top >= r[0].bottom, fits: [...document.querySelectorAll("#sheet .way")].every(x => x.scrollWidth <= x.clientWidth) }; }); check("the four are laid out properly", laid.wide && laid.clear && laid.fits, JSON.stringify(laid));
   const ch = A.waitForEvent("filechooser"); await act(A, "photos"); const c = await ch; check("several can be picked", c.isMultiple()); await c.setFiles([red, green, blue]);
   await A.waitForSelector("#tray:not([hidden])"); await A.waitForFunction(() => document.querySelectorAll("#tray .tt img").length === 3); check("nothing is sent yet", await B.locator("#msgs .ph, #msgs img.ph-img").count() === 0);
   check("says who it's for", (await A.textContent("#tray")).includes("To Rohan Mehta")); await A.fill("#tray-cap", "Last evening in Goa"); await A.locator("#tray .tt").nth(1).click(); check("each photo has its own caption", (await A.inputValue("#tray-cap")) === ""); await A.fill("#tray-cap", "see https://example.com/map"); await A.locator("#tray .tt").nth(0).click(); check("captions are kept", (await A.inputValue("#tray-cap")) === "Last evening in Goa"); await shot(A, "k2-tray");
@@ -125,7 +126,7 @@ await run("4. a document", async () => {
 
 await run("5. a send that fails", async () => {
   await A.evaluate(() => { window.__failPut = true; }); await A.setInputFiles("#photo-file", red); await A.waitForSelector("#tray .tt img"); await A.fill("#tray-cap", "try again"); await A.click("#tray-send"); await A.waitForSelector("#msgs .up.fail"); check("stays in the chat as not sent", (await A.textContent("#msgs .up.fail")).includes("Not sent")); await shot(A, "k8-failed");
-  await A.evaluate(() => { window.__failPut = false; }); await A.click("#msgs .up.fail"); await act(A, "again"); await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("try again"), null, { timeout: 10000 }); check("can be sent again", await A.locator("#msgs .up").count() === 0);
+  await A.evaluate(() => { window.__failPut = false; }); await A.click("#msgs .up.fail"); await shot(A, "k17-notsent"); await act(A, "again"); await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("try again"), null, { timeout: 10000 }); check("can be sent again", await A.locator("#msgs .up").count() === 0);
 });
 
 await run("6. voice messages", async () => {
@@ -165,7 +166,7 @@ await run("10b. a video still being made smaller", async () => {
 });
 
 await run("11. profile photo", async () => {
-  await home(A); await A.click("#btn-settings"); await A.click('#sheet [data-act="face"]'); await A.waitForSelector('#sheet [data-act="pickface"]'); await A.setInputFiles("#face-file", green); await A.waitForSelector("#page .crop"); await shot(A, "k13-crop"); await A.click('#page [data-act="use"]'); await A.waitForSelector("#page", { state: "hidden" });
+  await home(A); await A.click("#btn-settings"); await shot(A, "k18-settings"); await A.click('#sheet [data-act="face"]'); await A.waitForSelector('#sheet [data-act="pickface"]'); await shot(A, "k19-face"); await A.setInputFiles("#face-file", green); await A.waitForSelector("#page .crop"); await shot(A, "k13-crop"); await A.click('#page [data-act="use"]'); await A.waitForSelector("#page", { state: "hidden" });
   await home(B); await B.waitForFunction(() => [...document.querySelectorAll("#list .row")].find(r => r.textContent.includes("Aanya"))?.querySelector("img.av").src.startsWith("data:image/jpeg"), null, { timeout: 15000 }); check("contacts see it in the list", true); await shot(B, "k14-list"); await openRow(B, "Aanya"); check("and in the chat", (await B.getAttribute("#chat-av", "src")).startsWith("data:image/jpeg")); await B.click("#chat-who"); await B.waitForSelector("#page .ct-name"); await shot(B, "k15-contact"); await B.click("#page .av.xl"); check("tap to see it large", await vis(B, "#viewer")); await home(B); await openRow(B, "Aanya");
   const raw = await mdb(A, "outbox/.*_a$"); check("the server can't see it", raw.length >= 1 && !raw.some(x => x.includes("/9j/") || x.includes("_9j_")));
   await A.click("#btn-settings"); await A.click('#sheet [data-act="face"]'); await act(A, "noface"); await B.waitForFunction(() => !document.querySelector("#chat-av").src.startsWith("data:image/jpeg"), null, { timeout: 10000 }); check("can be taken off again", true); await home(A); await openRow(A, "Rohan");

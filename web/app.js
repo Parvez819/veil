@@ -1252,9 +1252,9 @@ for (const [id, asked] of Object.entries(INPUTS)) {
 // The phone is making a long video small enough to send.
 window.veilShrink = pct => { if (pct < 0) { shrinking = 0; $("toast").classList.remove("on"); return; } shrinking = Date.now(); toast(`Making the video smaller… ${Math.round(pct)}%`, 6000); };
 function attachSheet() {
-  const tile = (act, icon, t, s) => `<button class="tile" type="button" data-act="${act}">${ico(icon)}<b>${t}</b><small>${s}</small></button>`;
+  const tile = (act, icon, t, s) => `<button class="way" type="button" data-act="${act}">${ico(icon)}<b>${t}</b><small>${s}</small></button>`;
   $("draft").blur();
-  openSheet(`<h2>Send to ${esc(nameOf(S.open).split(" ")[0])}</h2><div class="tiles">${tile("photos", "img", "Photos", `Up to ${F.MAX_PICK} at once`)}${tile("cam", "cam", "Camera", "Take a photo")}${tile("video", "video", "Video", "Up to 25 MB")}${tile("file", "doc", "File", "Up to 25 MB")}</div>
+  openSheet(`<h2>Send to ${esc(nameOf(S.open).split(" ")[0])}</h2><div class="ways">${tile("photos", "img", "Photos", `Up to ${F.MAX_PICK} at once`)}${tile("cam", "cam", "Camera", "Take a photo")}${tile("video", "video", "Video", "Up to 25 MB")}${tile("file", "doc", "File", "Up to 25 MB")}</div>
     <p class="muted small" style="margin-top:14px">Videos and files stay on the server for 30 days. Photos stay longer.</p>`,
     Object.fromEntries([["photos", "photo-file"], ["cam", "photo-cam"], ["video", "video-file"], ["file", "any-file"]].map(([a, id]) => [a, () => { closeSheet(); pick(id); }])));
 }
