@@ -1,7 +1,7 @@
 // The secret door: a 6-digit code typed into Sudoku's search bar opens the messenger.
 // The code is kept on this phone only, as a salted PBKDF2 hash. A wrong code never shows an error:
 // the caller closes the app as if it crashed.
-import { load, save } from "./sudoku/store.js";
+import { load, save, drop } from "./sudoku/store.js";
 
 const ROUNDS = 100000, WINDOW = 10 * 60000, MAX_WRONG = 5;
 const b64 = u8 => btoa(String.fromCharCode(...u8));
@@ -27,12 +27,43 @@ export function isWeakCode(c) {
   return c.slice(0, 2).repeat(3) === c || c.slice(0, 3).repeat(2) === c;
 }
 
-export async function setCode(c) {
-  if (isWeakCode(c)) return false;
+// "" is the main profile; every extra profile has its own id and its own code.
+const extra = () => load("doors", {}) || {};
+export const doorIds = () => Object.keys(extra());
+export const doorOf = id => (id ? extra()[id] : load("door", null)) || null;
+export function putDoor(id, entry) { save("doors", { ...extra(), [id]: { salt: entry.salt, hash: entry.hash } }); }
+export function dropDoor(id) { const d = extra(); delete d[id]; save("doors", d); }
+const opens = async (code, e) => !!e?.hash && same(await derive(code, unb64(e.salt)), unb64(e.hash));
+
+// Which profile a code opens: "" for the main one, an id for another, null for none.
+// Every entry is always checked, so timing doesn't show which one matched.
+async function whose(code) {
+  const ids = ["", ...doorIds()];
+  const hits = await Promise.all(ids.map(id => opens(code, doorOf(id))));
+  const i = hits.indexOf(true);
+  return i < 0 ? null : ids[i];
+}
+export async function codeTaken(c, mine = "") { const w = await whose(c); return w !== null && w !== mine; }
+
+export async function setCode(c, id = "") {
+  if (isWeakCode(c) || (await codeTaken(c, id))) return false;
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  save("door", { v: 1, salt: b64(salt), hash: b64(await derive(c, salt)) });
+  const entry = { salt: b64(salt), hash: b64(await derive(c, salt)) };
+  if (id) putDoor(id, entry); else save("door", { v: 1, ...entry });
   return true;
 }
+
+// Moving between profiles reloads the page. The note that lets it open uncovered is used once and expires.
+export const setGo = (id, now = Date.now()) => save("door:go", { id, t: now });
+export function takeGo(now = Date.now()) {
+  const g = load("door:go", null); drop("door:go");
+  return g && Math.abs(now - g.t) < 20000 ? g.id : null;
+}
+export const lastProfile = () => load("door:last", "") || "";
+export const setLast = id => save("door:last", id);
+// Deleted profiles, so an old copy on the server never brings one back.
+export const isGone = id => (load("door:gone", []) || []).includes(id);
+export const markGone = id => save("door:gone", [...(load("door:gone", []) || []), id]);
 
 // guard.fails: every wrong try, for the count shown after the next open.
 // guard.n: wrong codes actually checked; 5 within 10 minutes locks the door for 10 minutes from the 5th.
@@ -49,10 +80,11 @@ export async function check(text, now = Date.now()) {
   if (!stored?.hash) return "crash";
   if (g.until && now < g.until) return wrong(false);
   const code = String(text ?? "");
-  if (!/^\d{6}$/.test(code) || !same(await derive(code, unb64(stored.salt)), unb64(stored.hash))) return wrong(true);
+  const id = /^\d{6}$/.test(code) ? await whose(code) : null;
+  if (id === null) return wrong(true);
   save("door:pending", (g.fails || []).length);
   save("door:guard", { fails: [], until: 0 });
-  return "open";
+  return id ? "open:" + id : "open";
 }
 
 // How many wrong tries happened before the last successful open. Reported once.

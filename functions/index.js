@@ -39,7 +39,9 @@ functions.http("notify", async (req, res) => {
   } catch {
     return res.status(401).json({ error: "auth" });
   }
-  if (!user.email_verified) return res.status(403).json({ error: "unverified" });
+  // Extra profiles have an address the app made up inside this project, so nobody can verify it by email.
+  const extra = String(user.email || "").endsWith(`@profiles.${user.aud}.firebaseapp.com`);
+  if (!user.email_verified && !extra) return res.status(403).json({ error: "unverified" });
 
   try {
     const from = user.uid;
@@ -81,7 +83,7 @@ functions.http("notify", async (req, res) => {
     const name = person.exists ? String(person.get("name") || "").slice(0, 60) : "";
     const result = await getMessaging().sendEach(targets.map(([, v]) => ({
       token: v.t,
-      data: { t: "msg", from, name },
+      data: { t: "msg", from, to, name }, // "to": which profile on that phone
       android: { priority: "high", ttl: 24 * 3600 * 1000 },
     })));
 

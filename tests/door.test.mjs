@@ -66,3 +66,28 @@ test("failed attempts since the last open are reported once", async () => {
 test("without a code nothing opens", async () => {
   assert.equal(await door.check("482916"), "crash");
 });
+
+test("each extra profile has its own code, and codes never clash", async () => {
+  await door.setCode("482916");
+  assert.equal(await door.setCode("739104", "p1"), true);
+  assert.equal(await door.check("739104"), "open:p1");
+  assert.equal(await door.check("482916"), "open");
+  assert.equal(await door.codeTaken("739104"), true);
+  assert.equal(await door.codeTaken("739104", "p1"), false, "a profile may keep its own code");
+  assert.equal(await door.codeTaken("482916", "p1"), true);
+  assert.equal(await door.setCode("482916", "p2"), false, "another profile's code is refused");
+  assert.equal(await door.setCode("739104"), false, "the main code can't take a profile's code either");
+  assert.equal(await door.setCode("518273", "p1"), true);
+  assert.equal(await door.check("739104"), "crash", "the old code stops working");
+  assert.equal(await door.check("518273"), "open:p1");
+});
+
+test("a profile's code can be carried to another phone and removed", async () => {
+  await door.setCode("482916"); await door.setCode("518273", "p1");
+  const e = door.doorOf("p1");
+  assert.ok(!JSON.stringify(e).includes("518273"), "only a salted hash is kept");
+  door.dropDoor("p1"); assert.equal(door.doorOf("p1"), null);
+  assert.equal(await door.check("518273"), "crash");
+  door.putDoor("p1", e); assert.equal(await door.check("518273"), "open:p1");
+  door.dropDoor("p1");
+});

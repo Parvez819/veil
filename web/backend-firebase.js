@@ -5,7 +5,7 @@ import { initializeApp } from "firebase/app";
 import {
   initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, onAuthStateChanged,
   createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification,
-  sendPasswordResetEmail, signOut, updateProfile,
+  sendPasswordResetEmail, signOut, updateProfile, deleteUser,
 } from "firebase/auth";
 import { getStorage, ref as sref, uploadBytes, getBytes, deleteObject } from "firebase/storage";
 import {
@@ -33,8 +33,9 @@ const wrapQuery = s => ({
   metadata: { fromCache: s.metadata.fromCache, hasPendingWrites: s.metadata.hasPendingWrites },
 });
 
-export function createBackend(config) {
-  const app = initializeApp(config.firebase);
+// Each profile on the phone is a separate Firebase app instance, with its own sign-in.
+export function createBackend(config, slot = "") {
+  const app = slot ? initializeApp(config.firebase, "p-" + slot) : initializeApp(config.firebase);
   let auth;
   try { auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] }); }
   catch { auth = initializeAuth(app, { persistence: browserLocalPersistence }); }
@@ -78,10 +79,10 @@ export function createBackend(config) {
   const authApi = {
     current: cur,
     onChange: cb => onAuthStateChanged(auth, () => cb(cur())),
-    async signUp(name, email, pass) {
+    async signUp(name, email, pass, quiet = false) {
       const c = await createUserWithEmailAndPassword(auth, email, pass);
       try { await updateProfile(c.user, { displayName: name }); } catch {}
-      try { await sendEmailVerification(c.user); } catch {}
+      if (!quiet) try { await sendEmailVerification(c.user); } catch {}
       return cur();
     },
     async signIn(email, pass) { await signInWithEmailAndPassword(auth, email, pass); return cur(); },
@@ -90,6 +91,8 @@ export function createBackend(config) {
     async refresh() { const u = auth.currentUser; if (!u) return null; await u.reload(); await u.getIdToken(true); return cur(); },
     reset: email => sendPasswordResetEmail(auth, email),
     signOut: () => signOut(auth),
+    // Deletes this account. Firebase wants a fresh sign-in first.
+    async remove(email, pass) { const c = await signInWithEmailAndPassword(auth, email, pass); await deleteUser(c.user); },
     async setName(name) { if (auth.currentUser) await updateProfile(auth.currentUser, { displayName: name }); },
     idToken: () => (auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null)),
   };
@@ -117,6 +120,12 @@ export function createBackend(config) {
     },
     async claim() { const u = cur(); if (!u || !u.verified || !u.email || u.email.includes("/")) return; await setDoc(doc(fs, "lookup", u.email), { uid: u.uid, at: Date.now() }).catch(rethrow); },
   };
+  // Invite codes: a code leads to an account id, nothing else, and nobody can list them.
+  const invites = {
+    async find(code) { try { const s = await getDocFromServer(doc(fs, "invites", code)); return s.exists() ? s.data().uid || null : null; } catch (x) { throw mapErr(x); } },
+    async add(code) { const u = cur(); if (!u) throw { code: "invalid_argument" }; await setDoc(doc(fs, "invites", code), { uid: u.uid, at: Date.now() }).catch(rethrow); },
+    async remove(code) { await deleteDoc(doc(fs, "invites", code)).catch(rethrow); },
+  };
   const presence = {
     set(fields) { const u = cur(); if (!u) return Promise.resolve(); return setDoc(doc(fs, "presence", u.uid), { ...fields, at: Date.now() }).catch(() => {}); },
     watch(id, cb) { return onSnapshot(doc(fs, "presence", id), s => cb(s.exists() ? s.data() : null), () => {}); },
@@ -135,5 +144,5 @@ export function createBackend(config) {
     },
     async remove(fileId) { await deleteObject(sref(store, "chat-files/" + fileId)).catch(rethrow); },
   };
-  return { auth: authApi, db, people, lookup, presence, files, kind: "firebase" };
+  return { auth: authApi, db, people, lookup, invites, presence, files, kind: "firebase" };
 }

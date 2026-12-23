@@ -57,7 +57,7 @@ async function signUp(p, name, email, pass, code) {
   await p.waitForTimeout(1800); if (await p.isVisible("#sheet")) await p.evaluate(() => window.veilBack()); // notification prompt
 }
 async function addAndSend(p, email, text) {
-  await p.click("#btn-new"); await p.fill("#add-email", email); await p.click("#add-go");
+  await p.click("#btn-new"); await p.fill("#add-email", email); await p.click("#add-go"); await p.click('#sheet [data-act="start"]');
   await p.waitForSelector("#composer:not([hidden])", { timeout: 10000 }); await p.fill("#draft", text); await p.click("#send");
   await p.evaluate(() => window.veilBack());
 }

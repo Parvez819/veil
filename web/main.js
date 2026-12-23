@@ -5,4 +5,4 @@ import { mountSudoku } from "./sudoku/ui.js";
 
 const native = (fn, ...a) => { try { const N = window.VeilNative; return N && typeof N[fn] === "function" ? N[fn](...a) : undefined; } catch { return undefined; } };
 const sudoku = mountSudoku({ root: document.getElementById("sudoku"), native, onDoor: text => window.__veilDoor?.(text) });
-start(() => createBackend(config), config, { sudoku });
+start(slot => createBackend(config, slot), config, { sudoku });

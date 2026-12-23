@@ -54,7 +54,7 @@ Where things live:
 | `web/backend-firebase.js` | Talks to Firebase (sign-in + database) |
 | `web/config.js` | Your Firebase settings and the download link |
 | `firestore.rules` | Server security rules (paste into Firebase after changing) |
-| `functions/` | The notification sender (deploy with `functions/deploy.sh`) |
+| `functions/` | The notification sender (deploy with `deploy.sh`) |
 | `android/` | The Android app shell (Java WebView, icons, permissions) |
 | `.github/workflows/build-apk.yml` | The automatic APK build |
 | `tests/` | Local browser tests with a mock server |
@@ -79,9 +79,9 @@ Alerts look like a Sudoku reminder ("Your daily puzzle is ready"): no names, no 
 2. **Project Overview > Add app > Android**, package name `app.veil.chat`. Download `google-services.json` and put it at `android/app/google-services.json`. The next build includes notifications.
 3. Deploy the notifier: open [Google Cloud Shell](https://shell.cloud.google.com) (signed in with the same Google account) and run:
    ```
-   git clone https://github.com/Parvez819/veil && bash veil/functions/deploy.sh
+   git clone https://github.com/Parvez819/veil && bash veil/deploy.sh
    ```
-   Run it again whenever `functions/` changes.
+   It publishes the database rules, the file rules and the notifier. Run it again whenever `firestore.rules`, `storage.rules`, `cors.json` or `functions/` change.
 
 ## Signing key
 

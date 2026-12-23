@@ -83,7 +83,7 @@ await run("6b. choosing the secret code", async () => {
 const B = await open("rohan");
 await signUp(B, "Rohan Mehta", "rohan@example.com", "rohan-pass-1", "Chai&Rain-2026");
 await setCode(B, "731942");
-await A.click("#btn-new"); await A.fill("#add-email", "rohan@example.com"); await A.click("#add-go");
+await A.click("#btn-new"); await A.fill("#add-email", "rohan@example.com"); await A.click("#add-go"); await A.click('#sheet [data-act="start"]');
 await A.waitForSelector("#composer:not([hidden])", { timeout: 10000 }); await A.fill("#draft", "hello from Aanya"); await A.click("#send");
 await B.waitForSelector('#list .row:has-text("Aanya")', { timeout: 15000 });
 await B.click('#list .row:has-text("Aanya")'); await B.click("#req-add"); await B.waitForSelector("#reqbar", { state: "hidden" });

@@ -73,7 +73,7 @@ const A = await open("aanya");
 await signUp(A, "Aanya Rao", "aanya@example.com", "aanya-pass-1", "Mango-Lassi-42");
 const B = await open("rohan");
 await signUp(B, "Rohan Mehta", "rohan@example.com", "rohan-pass-1", "Chai&Rain-2026");
-await A.click("#empty-new"); await A.fill("#add-email", "rohan@example.com"); await A.click("#add-go");
+await A.click("#empty-new"); await A.fill("#add-email", "rohan@example.com"); await A.click("#add-go"); await A.click('#sheet [data-act="start"]');
 await A.waitForSelector("#composer:not([hidden])");
 await A.fill("#draft", "hello"); await A.click("#send");
 await B.click("#list .row[data-peer]"); await B.click("#req-add"); await B.waitForSelector("#reqbar", { state: "hidden" });

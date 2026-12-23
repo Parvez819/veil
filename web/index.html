@@ -205,7 +205,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 .row.unread .rt>span:first-child{color:var(--accent);font-weight:600}
 .empty{padding:40px 24px;text-align:center;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:12px}
 .empty h2{color:var(--ink);font:400 30px/1.1 var(--serif)}
-.empty .btn{width:auto}
+.empty .btn{width:auto}.empty .btn.ghost{color:var(--ink)}#empty-code,#empty-code+.btn{width:100%;max-width:334px}
 .sect{font-size:13px;color:var(--muted);padding:14px 14px 6px;font-weight:500}
 .invite{margin:8px 8px 0;padding:16px;border-radius:18px;background:var(--raise);display:flex;flex-direction:column;gap:10px}
 .invite p{font-size:15px;color:var(--muted)}
@@ -423,6 +423,19 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
 
 <style>
 #setcode{z-index:40}
+#page{z-index:12}#page .col{margin:0;gap:16px;min-height:100%}
+#page .back{margin-bottom:-6px}
+.tiles{width:150px;height:112px;margin:2px 0 4px -4px}
+.lbl{display:block;font-weight:600;font-size:15px;margin:8px 0}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.btn[disabled]{opacity:.45}
+.inv-card{background:#141117;color:#F6F5F4;border-radius:28px;padding:26px 22px 22px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.inv-card small{font-size:14px;color:#CFCAD3}
+.inv-grid{display:grid;grid-template-columns:repeat(3,72px);gap:6px;margin:12px 0 8px}
+.inv-grid span{height:60px;border-radius:12px;background:#2B2630;color:#fff;font:500 28px var(--sans);display:grid;place-items:center}
+.inv-grid .hot{background:#E23B26}
+.found{margin:14px 0 4px;padding:16px;border-radius:22px;border:1px solid var(--line);display:flex;flex-direction:column;gap:14px}
+.found>div{display:flex;align-items:center;gap:14px}.found .av{width:56px;height:56px}.found p{margin:0;min-width:0}.found b{display:block;font-weight:600;font-size:17px}
 .sc-col{gap:14px;margin:0;flex:1}
 .sc-eye{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-top:16px}
 .sc-slots{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:10px}
@@ -437,8 +450,8 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
   <div class="col sc-col">
     <p class="sc-eye" id="sc-eye">Last step</p>
     <h1 id="sc-title">Choose your secret code</h1>
-    <p class="muted">From now on this app looks and works like Sudoku. To open your messages, press and hold the Sudoku logo, then type this code into the search bar that appears.</p>
-    <p class="muted">Anything else typed there closes the app.</p>
+    <p class="muted" id="sc-help">From now on this app looks and works like Sudoku. To open your messages, press and hold the Sudoku logo, then type this code into the search bar that appears.</p>
+    <p class="muted" id="sc-help2">Anything else typed there closes the app.</p>
     <div class="sc-slots" id="sc-slots" role="img" aria-label="0 of 6 digits entered"></div>
     <p class="err" id="sc-msg" role="alert"></p>
     <div class="sc-pad">
@@ -450,6 +463,7 @@ p{margin:0}.muted{color:var(--muted)}.small{font-size:14px}
     <button class="link" id="sc-cancel" hidden>Cancel</button>
   </div>
 </section>
+<section id="page" class="screen" hidden></section>
 <div id="scrim" hidden></div>
 <div id="sheet" class="sheet" role="dialog" aria-modal="true" hidden></div>
 <div id="shield" hidden><div class="mark">Veil<i></i></div></div>

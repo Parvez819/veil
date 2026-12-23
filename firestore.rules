@@ -21,7 +21,8 @@ service cloud.firestore {
     // Display names.
     match /people/{uid} {
       allow get: if signedIn();
-      allow write: if isMe(uid)
+      allow delete: if isMe(uid);
+      allow create, update: if isMe(uid)
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 60;
     }
@@ -38,6 +39,16 @@ service cloud.firestore {
       allow create, update: if signedIn()
         && request.auth.token.email_verified == true
         && email == request.auth.token.email.lower()
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Invite codes: whoever has the exact code learns which account it leads to. Nobody can list them,
+    // and only the owner can create, replace or remove one.
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && code.matches('^[2-9A-HJ-NP-Z]{9}$')
+        && request.resource.data.keys().hasOnly(['uid', 'at'])
         && request.resource.data.uid == request.auth.uid;
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }

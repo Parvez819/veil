@@ -465,8 +465,14 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean setQuiet(String json) {
-            Notify.setQuiet(MainActivity.this, json);
+        public boolean setQuiet(String json, String me) {
+            Notify.setQuiet(MainActivity.this, json, me);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setActive(String me) {
+            Notify.setActive(MainActivity.this, me);
             return true;
         }
 

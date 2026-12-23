@@ -5,6 +5,7 @@ import * as V from "./crypto.js";
 import * as D from "./door.js";
 import * as VC from "./voice.js";
 import * as PH from "./photo.js";
+import * as IN from "./invite.js";
 
 export function start(makeBackend, CONFIG, ext = {}) {
 const SD = ext.sudoku || null; // the Sudoku app shown over the messenger once a secret code is set
@@ -46,6 +47,8 @@ const P = {
   reads: () => `data/users/${S.me}/reads`,
   contacts: () => `data/users/${S.me}/contacts`,
   push: () => `data/users/${S.me}/push`,
+  invite: () => `data/users/${S.me}/invite`,
+  more: () => `data/users/${S.me}/more`,
   profile: id => `profiles/${id}`,
   box: id => `outbox/${id}/b`,
   doc: (id, docId) => `outbox/${id}/b/${docId}`,
@@ -85,6 +88,7 @@ function save(path, build) {
   });
 }
 async function pump(path, q) {
+  if (S.leaving) { q.waiters.splice(0).forEach(w => w.res()); return; } // this profile is being deleted
   q.busy = true;
   for (;;) {
     q.dirty = false;
@@ -131,8 +135,14 @@ const idb = {
   set(k, v) { return this.op("readwrite", s => s.put(v, k)); },
   del(k) { return this.op("readwrite", s => s.delete(k)); },
 };
+// The profile this page runs as: "" for the main one. GO is set when a code has just opened it.
+let GO = D.takeGo();
+if (GO && !D.doorOf(GO)) GO = null;
+const PROF = GO !== null ? GO : D.doorOf(D.lastProfile()) ? D.lastProfile() : "";
 function deviceId() {
-  try { let d = localStorage.getItem("veil:dev"); if (!d) { d = V.b64e(V.rand(6)).replace(/[^A-Za-z0-9]/g, "z"); localStorage.setItem("veil:dev", d); } return d; }
+  // Messages carry this mark, so each profile has its own: a shared one would tie them together.
+  const k = "veil:dev" + (PROF ? ":" + PROF : "");
+  try { let d = localStorage.getItem(k); if (!d) { d = V.b64e(V.rand(6)).replace(/[^A-Za-z0-9]/g, "z"); localStorage.setItem(k, d); } return d; }
   catch { return V.b64e(V.rand(6)).replace(/[^A-Za-z0-9]/g, "z"); }
 }
 function hashColor(id) { let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
@@ -158,18 +168,21 @@ function shake(id) { const el = $(id); if (!el) return; el.classList.remove("sha
 function boot() {
   const f = CONFIG.firebase || {};
   if (!f.apiKey || /^PASTE/.test(f.apiKey)) return gate("Almost ready", "This copy of Veil doesn't have its server settings yet. Add the Firebase settings to config.js and build it again.");
-  try { S.B = makeBackend(); } catch (e) { console.error(e); return gate("Couldn't start Veil", "The server settings in this build look wrong. Check config.js and build it again."); }
+  try { S.B = makeBackend(PROF); } catch (e) { console.error(e); return gate("Couldn't start Veil", "The server settings in this build look wrong. Check config.js and build it again."); }
   S.db = S.B.db;
   const slow = setTimeout(() => { $("boot-msg").textContent = "Still connecting… check your internet connection."; }, 10000);
   S.B.auth.onChange(u => { clearTimeout(slow); onAuth(u); });
 }
 let authBusy = false;
 async function onAuth(u) {
+  if (S.leaving) return;
+  if (PROF && !S.prof) S.prof = await idb.get("prof:" + PROF);
   if (S.entered) { if (!u || u.uid !== S.me) location.reload(); return; }
   if (authBusy) return;
+  if (!u && PROF) return signInProfile();
   if (!u) return show("welcome");
   S.me = u.uid; S.account = u;
-  if (!u.verified) return showVerify();
+  if (!u.verified && !PROF) return showVerify();
   authBusy = true;
   try { await afterVerified(); } finally { authBusy = false; }
 }
@@ -266,6 +279,7 @@ async function afterVerified() {
   S.backup = idSnap.exists ? idSnap.data() : null;
   S.myProfile = profSnap.exists ? profSnap.data() : null;
   S.settings = setSnap.exists ? JSON.parse(JSON.stringify(setSnap.data())) : {}; applyAppearance();
+  if (PROF) return openProfileKeys();
   if (!S.backup) { show("create"); setTimeout(() => $("passcode-new").focus(), 60); return; }
   if (!S.settings.lockOnOpen) {
     const k = await idb.get("id:" + S.me);
@@ -321,7 +335,7 @@ async function publishProfile() {
   await S.db.doc(P.profile(S.me)).set(doc); S.myProfile = doc;
 }
 async function rememberKeys() {
-  if (S.settings.lockOnOpen) return idb.del("id:" + S.me);
+  if (S.settings.lockOnOpen && !PROF) return idb.del("id:" + S.me);
   return idb.set("id:" + S.me, { privateKey: S.keys.privateKey, acctKey: S.keys.acctKey, pub: S.keys.pub, fp: S.backup.pubFp });
 }
 $("unlock-form").onsubmit = async e => {
@@ -399,10 +413,13 @@ async function enter(isNew) {
   refreshNames();
   render();
   setupPush();
+  native("setActive", S.me);
+  syncMore().catch(e => console.warn("profiles", e));
+  if (GO !== null && !S.front) failsToast();
   const op = native("takeOpen"); if (op && !S.front) openWhenReady(op);
   if (SD && !D.hasCode()) showSetCode(isNew ? "new" : "update");
   setTimeout(maybeAskNotify, isNew ? 2500 : 1500);
-  if (isNew) setTimeout(() => toast("Your keys are ready. Tap the pencil to add a friend by email."), 500);
+  if (isNew && !PROF) setTimeout(() => toast("Your keys are ready. Tap the pencil to add a friend by email."), 500);
 }
 
 // ---------------- push notifications ----------------
@@ -454,7 +471,7 @@ let lastQuiet = null, lastNameFlag = null;
 function syncNative() {
   if (!NATIVE || !S.vaultLoaded || !S.contactsLoaded) return;
   const q = JSON.stringify([...new Set([...S.hidden, ...S.dhidden, ...Object.keys(S.contacts.blocked)])].sort());
-  if (q !== lastQuiet) { lastQuiet = q; native("setQuiet", q); }
+  if (q !== lastQuiet) { lastQuiet = q; native("setQuiet", q, S.me); }
   const nm = S.settings.notifyName !== false;
   if (nm !== lastNameFlag) { lastNameFlag = nm; native("setNotifyName", nm); }
 }
@@ -848,9 +865,10 @@ function drawList() {
   let html;
   if (rows.length) html = rows.map(rowHtml).join("");
   else if (q) html = `<div class="empty"><p>No matching chats.</p></div>`;
-  else html = `<div class="empty"><h2>Quiet in here</h2><p>Add a friend by their email to start an encrypted conversation.</p><button class="btn pri" id="empty-new">${ico("compose")}New chat</button><button class="link" id="empty-invite">Invite a friend to Veil</button></div>`;
+  else if (PROF) html = `<div class="empty"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><h2>You're ${esc(myName())} here</h2><p>This profile has no chats yet. Share its invite code and friends can add you with that alone.</p><button class="btn ink" id="empty-code">Get my invite code</button><button class="btn ghost" id="empty-new">Add someone</button></div>`;
+  else html = `<div class="empty"><h2>Quiet in here</h2><p>Add a friend by their email or invite code to start an encrypted conversation.</p><button class="btn pri" id="empty-new">${ico("compose")}New chat</button><button class="link" id="empty-invite">Invite a friend to Veil</button></div>`;
   const el = $("list");
-  if (el._h !== html) { el.innerHTML = html; el._h = html; const b = $("empty-new"); if (b) b.onclick = newChat; const i = $("empty-invite"); if (i) i.onclick = invite; }
+  if (el._h !== html) { el.innerHTML = html; el._h = html; const b = $("empty-new"); if (b) b.onclick = newChat; const i = $("empty-invite"); if (i) i.onclick = invite; const c = $("empty-code"); if (c) c.onclick = invitePage; }
 }
 function drawVault() {
   const ids = [...(S.vaultOpen === "real" ? S.hidden : S.vaultOpen === "decoy" ? S.dhidden : [])].filter(id => S.pairs.has(id));
@@ -1031,7 +1049,8 @@ function cancelVoice() {
   clearTimeout(recTimer); $("mic").classList.remove("rec");
   r.onstop = null; r.stop(); stopMic();
 }
-async function stopVoice() {
+const stopVoice = () => busySend(stopVoiceNow);
+async function stopVoiceNow() {
   const r = rec; if (!r) return; rec = null;
   clearTimeout(recTimer); $("mic").classList.remove("rec");
   const peer = recPeer, ms = Math.min(Date.now() - recStart, VC.MAX_VOICE_MS), mime = r.mimeType || "audio/webm";
@@ -1045,7 +1064,7 @@ async function stopVoice() {
   try { await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes)); }
   catch { return toast("Couldn't send the voice message. Try again."); }
   S.forceBottom = true;
-  send(peer, withTimer(peer, body));
+  await send(peer, withTimer(peer, body));
 }
 const voiceLabel = b => `\u25B6 Voice message \u00B7 ${Math.max(1, Math.round(Number(b.dataset.ms) / 1000))}s`;
 $("msgs").addEventListener("click", e => {
@@ -1086,7 +1105,8 @@ $("camera").addEventListener("click", () => { pickPeer = S.open; startPick(); $(
 for (const i of ["photo-file", "photo-cam"]) $(i).addEventListener("cancel", endPick);
 $("photo-file").addEventListener("change", e => sendPhoto(e.target.files[0], e.target));
 $("photo-cam").addEventListener("change", e => sendPhoto(e.target.files[0], e.target));
-async function sendPhoto(file, input) {
+const sendPhoto = (file, input) => busySend(() => sendPhotoNow(file, input));
+async function sendPhotoNow(file, input) {
   input.value = "";
   const peer = pickPeer || S.open, p = peer && S.pairs.get(peer); pickPeer = null; endPick(); if (!p || !file) return;
   // Nothing about a chat may show over Sudoku: a problem is reported after unlocking.
@@ -1113,7 +1133,7 @@ async function sendPhoto(file, input) {
     const body = PH.photoBody({ fileId, mime, w, h, bytes: bytes.length });
     await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes));
     S.forceBottom = true;
-    send(peer, withTimer(peer, body));
+    await send(peer, withTimer(peer, body));
   } catch (err) {
     fail(err && err.message && /^(Only image|Files over|Couldn't prepare)/.test(err.message) ? err.message : "Couldn't send that photo. Try again.");
   } finally { native("photoDone"); }
@@ -1230,9 +1250,10 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("sheet").hidden)
 window.veilBack = () => {
   if (S.front) return SD.back();
   if (!$("viewer").hidden) { closeViewer(); return true; }
-  if (!$("setcode").hidden) { if (SC.mode === "change") $("setcode").hidden = true; return true; }
+  if (!$("setcode").hidden) { if (SC.mode !== "new" && SC.mode !== "update" && !SC.busy) $("setcode").hidden = true; return true; }
   if (S.inGame) { closeGame(); return true; }
   if (!$("sheet").hidden) { closeSheet(); return true; }
+  if (!$("page").hidden) { closePage(); return true; }
   if (S.open) { closeChat(); return true; }
   if (S.inVault) { lockVault(); return true; }
   if (!$("auth").hidden) { show("welcome"); return true; }
@@ -1360,8 +1381,14 @@ async function verifySheet(peer) {
 
 // ---------------- contacts, requests, blocking, invites ----------------
 
-function invite() {
-  const text = `Here's the app I told you about: ${CONFIG.downloadUrl}\n\nInstall it, open it and create your account, then add me with my email: ${S.account?.email || ""}`;
+async function invite() {
+  if (PROF) { // no email to hand out: use the invite code
+    try { return shareText(inviteText(await myInvite())); } catch { return toast("Couldn't get your invite code. Check your connection."); }
+  }
+  shareText(`Here's the app I told you about: ${CONFIG.downloadUrl}\n\nInstall it, open it and create your account, then add me with my email: ${S.account?.email || ""}`);
+}
+const inviteText = c => `Here's the app I told you about: ${CONFIG.downloadUrl}\n\nInstall it and create your account, then tap New chat and add me with this invite code: ${IN.showInvite(c)}`;
+function shareText(text) {
   if (native("share", text) !== undefined) return;
   if (navigator.share) { navigator.share({ text }).catch(() => {}); return; }
   copyText(text, "Invite copied. Paste it into any chat app.");
@@ -1370,26 +1397,23 @@ function newChat() {
   const ids = Object.keys(S.contacts.c).filter(id => !isHid(id) && !S.contacts.blocked[id]);
   const list = q => ids.filter(id => !q || nameOf(id).toLowerCase().includes(q) || (S.contacts.c[id]?.e || "").includes(q)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
     .map(id => { const ready = S.pairs.has(id); return `<button class="row" data-act="pick" data-peer="${esc(id)}"><img class="av" src="${esc(avOf(id))}" alt=""><span><span class="nm">${esc(nameOf(id))}${isVerified(id) ? `<span class="vbadge">${ico("shield")}</span>` : ""}</span><span class="pv">${ready ? (S.online.has(id) ? "online" : esc(S.contacts.c[id]?.e || "On Veil")) : "Hasn't finished setting up Veil yet"}</span></span><span></span></button>`; }).join("")
-    || `<div class="empty" style="padding:18px"><p>${q.includes("@") ? "Tap Add to find them on Veil." : q ? "No contact by that name." : "No contacts yet. Add someone by email above."}</p></div>`;
+    || `<div class="empty" style="padding:18px"><p>${q.includes("@") ? "Tap Find to look them up." : IN.readInvite(q) ? "Tap Find to look up this code." : q ? "No contact by that name." : "No contacts yet. Add someone by email or invite code above."}</p></div>`;
   const sh = openSheet(`<h2>New chat</h2>
-    <form class="addrow" id="add-form" autocomplete="off" novalidate><input class="field" id="add-email" type="email" inputmode="email" placeholder="Add by email address" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn pri" id="add-go" type="submit">Add</button></form>
-    <p class="err" id="add-err"></p>
+    <form class="addrow" id="add-form" autocomplete="off" novalidate><input class="field" id="add-email" type="text" inputmode="email" placeholder="Email or invite code" aria-label="Email or invite code" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn ghost" id="add-go" type="submit">Find</button></form>
+    <p class="err" id="add-err" role="alert"></p>
+    <div id="add-found"></div>
     <div class="sect" style="padding-left:6px">Contacts</div>
     <div class="ppl" id="ppl">${list("")}</div>
-    <div class="invite" style="margin:12px 0 0"><p>Friend not on Veil yet? Send them the app and your email.</p><button class="btn ghost" data-act="invite">${ico("share")}Invite a friend</button></div>`, {
+    <div class="invite" style="margin:12px 0 0"><p>Friend not on Veil yet? Send them the app and your ${PROF ? "invite code" : "email"}.</p><button class="btn ghost" data-act="invite">${ico("share")}Invite a friend</button></div>`, {
     pick: el => { const id = el.dataset.peer; if (!S.pairs.has(id)) return toast(`${nameOf(id)} needs to open Veil and set a passcode first.`); closeSheet(); if (S.inVault) lockVault(true); openChat(id); },
     invite: () => invite(),
+    start: () => start(),
   });
-  sh.querySelector("#add-email").oninput = e => { sh.querySelector("#add-err").textContent = ""; sh.querySelector("#ppl").innerHTML = list(e.target.value.trim().toLowerCase()); };
-  sh.querySelector("#add-form").onsubmit = async e => {
-    e.preventDefault();
-    const email = sh.querySelector("#add-email").value.trim().toLowerCase(), err = sh.querySelector("#add-err"), btn = sh.querySelector("#add-go");
-    if (!EMAIL_RE.test(email)) { err.textContent = "Type a full email address."; return; }
-    if (email === S.account.email) { err.textContent = "That's your own email."; return; }
-    btn.disabled = true; btn.textContent = "…";
+  let found = null;
+  async function start() {
+    if (!found) return;
+    const { uid, email } = found, b = sh.querySelector('[data-act="start"]'); found = null; b.disabled = true; b.textContent = "Opening…";
     try {
-      const uid = await S.B.lookup.find(email);
-      if (!uid) { err.innerHTML = `No Veil account uses that email yet. <button class="link" type="button" id="add-inv" style="padding:0;min-height:0">Invite them</button>`; sh.querySelector("#add-inv").onclick = invite; return; }
       if (S.contacts.blocked[uid]) delete S.contacts.blocked[uid];
       S.contacts.c[uid] = { e: email, at: Date.now() };
       await saveContacts();
@@ -1397,9 +1421,28 @@ function newChat() {
       syncPeers();
       closeSheet();
       await sleep(600);
-      if (S.pairs.has(uid)) openChat(uid); else toast("Added. You can chat once they've set a passcode in Veil.", 3600);
+      if (S.pairs.has(uid)) openChat(uid); else toast("Added. You can chat once they've finished setting up Veil.", 3600);
+    } catch { sh.querySelector("#add-err").textContent = "Couldn't add them. Check your connection."; }
+  }
+  sh.querySelector("#add-email").oninput = e => { sh.querySelector("#add-err").textContent = ""; found = null; sh.querySelector("#add-found").innerHTML = ""; sh.querySelector("#ppl").innerHTML = list(e.target.value.trim().toLowerCase()); };
+  sh.querySelector("#add-form").onsubmit = async e => {
+    e.preventDefault();
+    const typed = sh.querySelector("#add-email").value.trim(), code = IN.readInvite(typed), email = typed.toLowerCase(), err = sh.querySelector("#add-err"), btn = sh.querySelector("#add-go");
+    if (!code && !EMAIL_RE.test(email)) { err.textContent = "Type a full email address, or a 9-character invite code."; return; }
+    if (!code && email === S.account.email) { err.textContent = "That's your own email."; return; }
+    btn.disabled = true; btn.textContent = "…";
+    try {
+      const uid = code ? await S.B.invites.find(code) : await S.B.lookup.find(email);
+      if (!uid && code) { err.textContent = "No one uses that invite code. Check it with your friend."; return; }
+      if (uid === S.me) { err.textContent = "That's your own invite code."; return; }
+      if (!uid) { err.innerHTML = `No Veil account uses that email yet. <button class="link" type="button" id="add-inv" style="padding:0;min-height:0">Invite them</button>`; sh.querySelector("#add-inv").onclick = invite; return; }
+      const name = (await S.B.people.get([uid]))[uid]?.name || (code ? "Someone" : email);
+      if (!$("sheet").contains(btn)) return;
+      found = { uid, email: code ? S.contacts.c[uid]?.e || null : email };
+      sh.querySelector("#add-found").innerHTML = `<div class="found" id="found"><div><img class="av" src="${esc(avatarFor(uid, name))}" alt=""><p><b>${esc(name)}</b><span class="muted small">${code ? "Found with an invite code" : esc(email)}</span></p></div><button class="btn ink" type="button" data-act="start">Start a chat</button></div>`;
+      sh.querySelector("#ppl").innerHTML = list("");
     } catch (x) { err.textContent = "Couldn't look that up. Check your connection."; }
-    finally { btn.disabled = false; btn.textContent = "Add"; }
+    finally { btn.disabled = false; btn.textContent = "Find"; }
   };
 }
 $("btn-new").onclick = newChat;
@@ -1779,15 +1822,19 @@ function settingsSheet() {
   const notifyRows = pushOk ? `<div class="set-group">
       ${tog(s.notify !== false && nst === "on", "notify", "Notifications", nst === "on" ? "New messages show as “Your daily puzzle is ready”" : "Off in Android settings. Tap to turn on")}
     </div>` : "";
-  openSheet(`<div class="who-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span><span class="muted small">${esc(S.account?.email || "")}</span><span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
+  openSheet(`<div class="who-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span>${PROF ? "" : `<span class="muted small">${esc(S.account?.email || "")}</span>`}<span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
     <div class="set-group">
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
       ${tog(s.online !== false, "online", "Online status & typing", "Let people see when you're here")}
       ${tog(s.secure !== false, "secure", "Block screenshots", "Hidden chats only. Normal chats and Sudoku can always be screenshotted")}
       ${tog(s.smaller !== false, "smaller", "Send smaller copies", "Photos are resized to 1920 px and cleaned of location data before sending. Turn off to send full size")}
-      ${tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
+      ${PROF ? "" : tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
     ${notifyRows}
+    <div class="set-group">
+      ${row("invcode", "user", "My invite code", "Friends can add you with it, no email needed")}
+      ${SD && D.hasCode() ? row("profile", "compose", "Create another profile", "Its own name, contacts and chats, behind its own code") : ""}
+    </div>
     <div class="set-group">
       ${row("fontUp", "eye", "Bigger text", `Now ${Math.round((s.textScale || 1) * 100)}%`)}
       ${row("fontDown", "eye", "Smaller text", "")}
@@ -1800,17 +1847,17 @@ function settingsSheet() {
       ${row("vault", "eyeoff", "Hidden chats", "PIN-protected and invisible")}
       ${row("blocked", "x", "Blocked people", nb ? `${nb} blocked` : "")}
       ${row("name", "user", "Change your name")}
-      ${row("pass", "key", "Change recovery passcode")}
+      ${PROF ? "" : row("pass", "key", "Change recovery passcode")}
       ${row("how", "shield", "How Veil protects you")}
     </div>
     <div class="set-group">
-      ${row("invite", "share", "Invite a friend", "Send the app and your email")}
+      ${row("invite", "share", "Invite a friend", PROF ? "Send the app and your invite code" : "Send the app and your email")}
       ${row("update", "send", "Get the latest version", ver ? `You have ${esc(ver)}` : "")}
     </div>
     <div class="set-group">
-      ${row("lockNow", "lock", "Lock Veil now", "You'll need your passcode to open it again")}
+      ${PROF ? row("delprofile", "trash", "Delete this profile", "", true) : `${row("lockNow", "lock", "Lock Veil now", "You'll need your passcode to open it again")}
       ${row("signout", "back", "Sign out")}
-      ${row("reset", "alert", "Reset my keys", "", true)}
+      ${row("reset", "alert", "Reset my keys", "", true)}`}
     </div>`, {
     receipts: () => { s.receipts = s.receipts === false; saveSettings(); S.pairs.forEach((_, id) => { if (S.chats.get(id)?.maxIn) saveState(id); }); settingsSheet(); render(); },
     online: () => { s.online = s.online === false; saveSettings(); setPresence(); settingsSheet(); },
@@ -1829,6 +1876,9 @@ function settingsSheet() {
     notifyName: () => { s.notifyName = s.notifyName === false; saveSettings(); syncNative(); settingsSheet(); },
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
     code: () => { closeSheet(); showSetCode("change"); },
+    invcode: () => { closeSheet(); invitePage(); },
+    profile: () => { closeSheet(); profilePage(); },
+    delprofile: deleteProfileSheet,
     vault: () => { closeSheet(); vaultSettings(); },
     blocked: blockedSheet,
     name: nameSheet,
@@ -1844,7 +1894,7 @@ function settingsSheet() {
 $("btn-settings").onclick = settingsSheet;
 
 function nameSheet() {
-  openSheet(`<h2>Your name</h2><p class="muted">This is what friends see. They also see your email when they add you.</p>
+  openSheet(`<h2>Your name</h2><p class="muted">This is what friends see.${PROF ? "" : " They also see your email when they add you by email."}</p>
     <form class="stack" id="nm-form" novalidate><input class="field" id="nm-input" maxlength="40" value="${esc(S.names[S.me]?.name || "")}" autofocus><p class="err" id="nm-err"></p><button class="btn pri" type="submit">Save</button></form>`, {});
   $("nm-form").onsubmit = async e => {
     e.preventDefault();
@@ -1913,7 +1963,8 @@ function frontOn(pausing = false) {
   if (S.inGame) closeGame();
   if (S.vaultOpen || S.inVault) lockVault(true, true);
   if (S.open) closeChat();
-  $("setcode").hidden = true;
+  if (!SC.busy) $("setcode").hidden = true;
+  closePage();
   const q = $("search-pin"); if (q && q.value) { q.value = ""; q.blur(); render(); }
   $("toast").classList.remove("on");
   stopTyping(); setPresence();
@@ -1926,28 +1977,36 @@ function frontOff() {
   document.body.classList.remove("covered");
   SD.hide();
   applySecure(); setPresence(); render();
-  const n = D.takeFails();
-  if (n) toast(`${n} failed attempt${n === 1 ? "" : "s"} to open since last time`, 4500);
+  if (failsToast()) {}
   else if (S.lateToast) { toast(S.lateToast, 4500); S.lateToast = null; }
   if (S.askNotifyLater) { S.askNotifyLater = false; setTimeout(maybeAskNotify, 1200); }
+}
+function failsToast() {
+  const n = D.takeFails();
+  if (n) toast(`${n} failed attempt${n === 1 ? "" : "s"} to open since last time`, 4500);
+  return n;
 }
 // Called by Sudoku's search bar. A wrong code closes the app as if it crashed: no message, ever.
 window.__veilDoor = async text => {
   if (!S.front) return;
-  if ((await D.check(text)) === "open") return frontOff();
+  const r = await D.check(text);
+  if (r.startsWith("open")) { const id = r.slice(5); return id === PROF ? frontOff() : switchTo(id); }
   if (native("crash") !== true) location.reload();
 };
 
-const SC = { mode: "new", first: null, cur: "", busy: false };
-function showSetCode(mode) {
-  Object.assign(SC, { mode, first: null, cur: "", busy: false });
-  $("sc-eye").textContent = mode === "new" ? "Last step" : mode === "change" ? "Change code" : "Before you continue";
-  $("sc-cancel").hidden = mode !== "change";
+const SC = { mode: "new", first: null, cur: "", busy: false, name: "" };
+function showSetCode(mode, name = "") {
+  Object.assign(SC, { mode, name, first: null, cur: "", busy: false });
+  $("sc-eye").textContent = mode === "new" ? "Last step" : mode === "change" ? "Change code" : mode === "profile" ? "Its own code" : "Before you continue";
+  $("sc-cancel").hidden = mode !== "change" && mode !== "profile";
+  $("sc-help").textContent = mode === "profile" ? "Type this code in Sudoku to open this profile. Your usual code keeps opening the one you're in now."
+    : "From now on this app looks and works like Sudoku. To open your messages, press and hold the Sudoku logo, then type this code into the search bar that appears.";
+  $("sc-help2").hidden = mode === "profile";
   $("sc-msg").textContent = "";
   scTitle(); scDraw();
   $("setcode").hidden = false;
 }
-function scTitle() { $("sc-title").textContent = SC.first ? "Enter it again" : SC.mode === "change" ? "Choose a new secret code" : "Choose your secret code"; }
+function scTitle() { $("sc-title").textContent = SC.first ? "Enter it again" : SC.mode === "profile" ? `Choose a code for ${SC.name}` : SC.mode === "change" ? "Choose a new secret code" : "Choose your secret code"; }
 function scDraw() {
   $("sc-slots").innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < SC.cur.length ? "on" : i === SC.cur.length ? "next" : ""}"></i>`).join("");
   $("sc-slots").setAttribute("aria-label", `${SC.cur.length} of 6 digits entered`);
@@ -1960,12 +2019,15 @@ async function scKey(k) {
   if (SC.cur.length < 6) return;
   const c = SC.cur; SC.cur = "";
   if (!SC.first) {
-    if (D.isWeakCode(c)) { $("sc-msg").textContent = "Pick a less obvious code"; shake("sc-slots"); return scDraw(); }
+    // A code that opens another profile gets the same answer as an easy one, so it gives nothing away.
+    SC.busy = true; const taken = await D.codeTaken(c, SC.mode === "profile" ? "?" : PROF); SC.busy = false;
+    if (taken || D.isWeakCode(c)) { $("sc-msg").textContent = "Pick a less obvious code"; shake("sc-slots"); return scDraw(); }
     SC.first = c; $("sc-msg").textContent = ""; scTitle(); return scDraw();
   }
   if (c !== SC.first) { SC.first = null; scTitle(); scDraw(); $("sc-msg").textContent = "That didn't match. Try again."; return shake("sc-slots"); }
   SC.busy = true;
-  const ok = await D.setCode(c);
+  if (SC.mode === "profile") return createProfile(SC.name, c);
+  const ok = await D.setCode(c, PROF);
   SC.busy = false;
   if (!ok) { SC.first = null; scTitle(); scDraw(); $("sc-msg").textContent = "Couldn't save the code. Try again."; return; }
   $("setcode").hidden = true;
@@ -1980,7 +2042,198 @@ async function scKey(k) {
 $("setcode").addEventListener("click", e => { const b = e.target.closest(".sc-key"); if (b) scKey(b.dataset.k); });
 $("sc-cancel").onclick = () => { $("setcode").hidden = true; };
 // The loading screen names the messenger, so it starts hidden and only shows when there is no cover.
-if (coverOn()) { S.front = true; document.body.classList.add("covered"); SD.show(); } else $("boot").hidden = false;
+if (coverOn() && GO === null) { S.front = true; document.body.classList.add("covered"); SD.show(); } else $("boot").hidden = false;
+
+// ---------------- profiles ----------------
+// Every extra profile is an account of its own, with its own keys, contacts and chats. The app makes up its
+// sign-in and passcode. They stay on this phone, and in an encrypted copy that only the profile
+// that created it can open, so a new phone gets them back.
+
+const myName = () => S.names[S.me]?.name || S.account?.name || "You";
+let sending = 0; // photos and voice messages still being sent
+async function busySend(fn) { sending++; try { return await fn(); } finally { sending--; } }
+
+async function switchTo(id) {
+  for (let i = 0; i < 40 && sending; i++) await sleep(250); // let a photo finish first
+  if (S.entered) S.B.presence.set({ on: false, ty: null });
+  await sleep(60);
+  D.setLast(id); D.setGo(id); location.reload();
+}
+
+function openPage(html, acts = {}) {
+  const p = $("page"); p.innerHTML = `<div class="col">${html}</div>`; p._acts = acts; p.hidden = false; p.scrollTop = 0;
+  setTimeout(() => p.querySelector("[autofocus]")?.focus(), 60);
+  return p;
+}
+function closePage() { $("page").hidden = true; $("page").innerHTML = ""; $("page")._acts = {}; }
+$("page").addEventListener("click", e => {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  if (b.dataset.act === "back") return closePage();
+  $("page")._acts?.[b.dataset.act]?.(b);
+});
+const pageBack = `<button class="ibtn back" type="button" data-act="back" aria-label="Back">${ico("back")}</button>`;
+
+function profilePage() {
+  const next = () => {
+    const n = $("pf-name").value.trim().replace(/\s+/g, " ");
+    if (!n) { $("pf-err").textContent = "Add a name."; return shake("pf-name"); }
+    closePage(); showSetCode("profile", n);
+  };
+  openPage(`${pageBack}
+    <svg class="tiles" viewBox="0 0 150 112" aria-hidden="true"><rect x="62" y="4" width="80" height="80" rx="20" fill="var(--accent)"/><path d="M88.700 18v52M115.300 18v52M76 30.700h52M76 57.300h52" stroke="#F6F5F4" stroke-width="2.600" stroke-linecap="round" fill="none"/><rect x="6" y="26" width="80" height="80" rx="20" fill="var(--ink)" stroke="var(--bg)" stroke-width="5"/><path d="M32.700 40v52M59.300 40v52M20 52.700h52M20 79.300h52" stroke="var(--bg)" stroke-width="2.600" stroke-linecap="round" fill="none"/><rect x="60.500" y="41" width="10.500" height="10.500" rx="2.500" fill="var(--accent)"/></svg>
+    <h1>Create another profile</h1>
+    <p class="muted">It has its own name, contacts and chats, and opens with its own 6-digit code. No second email needed.</p>
+    <div><label class="lbl" for="pf-name">Name people will see</label><input class="field" id="pf-name" maxlength="40" autocomplete="off" autofocus><p class="err" id="pf-err" role="alert"></p></div>
+    <p class="muted small">Your contacts here won't be told about it, and its contacts won't be told about this profile.</p>
+    <button class="btn ink" type="button" data-act="next">Choose its code</button>`, { next });
+  $("pf-name").oninput = () => { $("pf-err").textContent = ""; };
+  $("pf-name").onkeydown = e => { if (e.key === "Enter") next(); };
+}
+
+const secret = n => V.b64e(V.rand(n)).replace(/[^A-Za-z0-9]/g, "x");
+async function createProfile(name, code) {
+  const id = secret(9).toLowerCase(), cred = {
+    id, email: `p${secret(15).toLowerCase()}@profiles.${CONFIG.firebase.projectId}.firebaseapp.com`,
+    pass: secret(24), phrase: secret(24), owner: S.me,
+  };
+  $("sc-msg").textContent = ""; $("sc-title").textContent = `Creating ${name}…`;
+  let B2 = null, made = false;
+  try {
+    B2 = makeBackend(id);
+    await B2.auth.signUp(name, cred.email, cred.pass, true); made = true;
+    await B2.people.set(name);
+    await idb.set("prof:" + id, cred);
+    if (!(await D.setCode(code, id))) throw new Error("code");
+    await syncMore(cred); // without this copy a new phone couldn't get it back
+  } catch (e) {
+    console.error(e);
+    D.dropDoor(id); await idb.del("prof:" + id);
+    if (made) B2.auth.remove(cred.email, cred.pass).catch(() => {});
+    SC.busy = false; $("setcode").hidden = true;
+    return toast("Couldn't create the profile. Check your connection and try again.", 4500);
+  }
+  SC.busy = false;
+  // If the person left meanwhile, Sudoku stays on screen and the new code opens the profile later.
+  if (S.front) { $("setcode").hidden = true; return; }
+  switchTo(id);
+}
+
+// Keeps the encrypted list of the profiles made from this one up to date, and restores any this phone lacks.
+async function syncMore(add = null) {
+  const snap = await fresh(S.db.doc(P.more()));
+  let list = [];
+  try { list = snap.exists ? (await V.openSet(S.keys.acctKey, snap.data().set)).map(x => JSON.parse(x)) : []; } catch { list = []; } // unreadable after a key reset
+  const was = JSON.stringify(list), all = new Map();
+  for (const c of list) if (c?.id && !D.isGone(c.id)) all.set(c.id, c);
+  for (const c of all.values()) if (!D.doorOf(c.id) && c.door?.hash) {
+    const { door, ...cred } = c;
+    await idb.set("prof:" + c.id, { ...cred, owner: S.me }); D.putDoor(c.id, door);
+  }
+  for (const id of D.doorIds()) {
+    const c = add?.id === id ? add : await idb.get("prof:" + id);
+    if (c?.owner === S.me) all.set(id, { id, email: c.email, pass: c.pass, phrase: c.phrase, owner: S.me, door: D.doorOf(id) });
+  }
+  const now = [...all.values()];
+  if (JSON.stringify(now) === was) return;
+  const set = await V.sealSet(S.keys.acctKey, now.map(c => JSON.stringify(c)));
+  await save(P.more(), () => ({ v: 1, set }));
+}
+
+async function signInProfile() {
+  const c = S.prof;
+  if (!c) return forgetProfile();
+  authBusy = true;
+  try { await S.B.auth.signIn(c.email, c.pass); authBusy = false; onAuth(S.B.auth.current()); }
+  catch (e) {
+    authBusy = false;
+    if (/invalid-credential|user-not-found|user-disabled|wrong-password|invalid-login/.test(e?.code || "")) return forgetProfile(); // deleted from another phone
+    gate("Couldn't reach your messages", "Check your internet connection, then reopen the app.");
+  }
+}
+async function openProfileKeys() {
+  const c = S.prof;
+  if (!S.backup) {
+    if (!c) return gate("Couldn't open this profile", "Its keys aren't on this phone.");
+    return createIdentity(c.phrase).catch(e => { console.error(e); gate("Couldn't reach your messages", "Check your internet connection, then reopen the app."); });
+  }
+  const k = await idb.get("id:" + S.me);
+  if (k && k.privateKey && k.acctKey && k.fp === S.backup.pubFp) { S.keys = { privateKey: k.privateKey, acctKey: k.acctKey, pub: k.pub }; return enter(); }
+  try { S.keys = await V.loadIdentity(await V.openBackup(S.backup, c.phrase)); await publishProfile(); await rememberKeys(); }
+  catch (e) { console.error(e); return gate("Couldn't open this profile", "Its keys couldn't be opened on this phone. Check your internet connection, then reopen the app."); }
+  enter();
+}
+// Removes every trace of the open profile from this phone and goes back to Sudoku.
+async function forgetProfile() {
+  D.markGone(PROF); D.dropDoor(PROF); D.setLast("");
+  await idb.del("prof:" + PROF);
+  if (S.me) { await idb.del("id:" + S.me); native("setQuiet", "[]", S.me); try { localStorage.removeItem("veil:dev:" + PROF); localStorage.removeItem(spinKey()); } catch {} }
+  location.reload();
+}
+
+function deleteProfileSheet() {
+  openSheet(`<h2>Delete ${esc(myName())}?</h2><p class="muted">This profile, its contacts and its chats are deleted for good, here and on the server. Messages you sent from it disappear for the people you wrote to. Its code stops working.</p>
+    <p class="err" id="dp-err" role="alert"></p>
+    <div class="stack"><button class="btn danger" data-act="go">Delete this profile</button><button class="btn ghost" data-act="close">Keep it</button></div>`, {
+    go: async b => {
+      b.disabled = true; b.textContent = "Deleting…";
+      const db = S.db, me = S.me, c = S.prof;
+      try {
+        if (!c) throw new Error("no sign-in");
+        const inv = await db.doc(P.invite()).get();
+        const box = await db.collection(P.box(me)).get();
+        S.leaving = true;
+        if (inv.exists && inv.data().code) await S.B.invites.remove(inv.data().code).catch(() => {});
+        for (const peer of Object.keys(S.contacts.c)) await db.doc(P.knockTo(peer)).delete().catch(() => {});
+        for (const d of box.docs) await db.doc(P.doc(me, d.id)).delete();
+        for (const p of [P.push(), P.contacts(), P.settings(), P.vault(), P.guard(), P.reads(), P.invite(), P.more(), P.identity(), P.profile(me), `people/${me}`, `presence/${me}`]) await db.doc(p).delete();
+        await S.B.auth.remove(c.email, c.pass);
+      } catch (e) {
+        console.error(e); S.leaving = false; b.disabled = false; b.textContent = "Delete this profile";
+        $("dp-err").textContent = "Couldn't finish deleting. Check your connection and try again."; return;
+      }
+      forgetProfile();
+    },
+  });
+}
+
+// ---------------- invite codes ----------------
+let invBusy = null;
+function myInvite() {
+  if (S.invite) return Promise.resolve(S.invite);
+  return invBusy ||= (async () => {
+    try {
+      const s = await fresh(S.db.doc(P.invite()));
+      return (S.invite = s.exists && IN.readInvite(s.data().code) ? s.data().code : await makeInvite());
+    } finally { invBusy = null; }
+  })();
+}
+async function makeInvite(old = null) {
+  const c = IN.newInvite();
+  await S.B.invites.add(c);
+  await S.db.doc(P.invite()).set({ code: c, at: Date.now() });
+  if (old) await S.B.invites.remove(old);
+  return (S.invite = c);
+}
+async function invitePage() {
+  const draw = c => openPage(`${pageBack}<h1>Your invite code</h1>
+    <div class="inv-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><b>${esc(myName())}</b>
+      <div class="inv-grid" role="img" aria-label="Invite code ${c ? c.split("").join(" ") : "loading"}">${(c || "·········").split("").map((x, i) => `<span class="${i === 2 ? "hot" : ""}">${x}</span>`).join("")}</div>
+      <small>Read it left to right, row by row.</small></div>
+    <div class="two"><button class="btn ghost" type="button" data-act="copy" ${c ? "" : "disabled"}>${ico("copy")}Copy</button><button class="btn ink" type="button" data-act="share" ${c ? "" : "disabled"}>${ico("share")}Share</button></div>
+    <p class="muted small">Anyone with this code can send you a message request. You decide whether to add them.</p>
+    <button class="link" type="button" data-act="replace" ${c ? "" : "disabled"}>Replace with a new code</button>`, {
+    copy: () => copyText(IN.showInvite(c), "Invite code copied"),
+    share: () => shareText(inviteText(c)),
+    replace: () => openSheet(`<h2>Replace your invite code?</h2><p class="muted">The old code stops working. Your current chats stay.</p>
+      <div class="stack"><button class="btn ink" data-act="go">Get a new code</button><button class="btn ghost" data-act="close">Keep this one</button></div>`, {
+      go: async b => { b.disabled = true; try { const n = await makeInvite(c); closeSheet(); if (!$("page").hidden) draw(n); } catch { closeSheet(); toast("Couldn't replace it. Check your connection."); } },
+    }),
+  });
+  draw(S.invite || null);
+  if (S.invite) return;
+  try { const c = await myInvite(); if (!$("page").hidden) draw(c); }
+  catch { closePage(); toast("Couldn't get your invite code. Check your connection."); }
+}
 
 // ---------------- go ----------------
 try { boot(); } catch (e) { console.error(e); gate("Something went wrong", "Veil hit an unexpected error while starting. Close it and open it again."); }

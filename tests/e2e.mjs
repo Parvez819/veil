@@ -81,7 +81,7 @@ await A.fill("#add-email", "nobody@example.com"); await A.click("#add-go");
 await A.waitForFunction(() => document.querySelector("#add-err").textContent.includes("No Veil account"));
 await A.fill("#add-email", "rohan@example.com");
 await shot(A, "s05-add");
-await A.click("#add-go");
+await A.click("#add-go"); await A.click('#sheet [data-act="start"]');
 await A.waitForSelector("#composer:not([hidden])", { timeout: 10000 });
 await A.fill("#draft", "Hey Rohan! Installed Veil from the link 🎉"); await A.click("#send");
 log("aanya added rohan by email and sent");

@@ -1,7 +1,8 @@
 // Local stand-in for backend-firebase.js, for browser tests only.
 // Tabs in one browser context share data via localStorage + BroadcastChannel and
 // enforce the same access rules as firestore.rules.
-export function createMockBackend() {
+export function createMockBackend(slot = "") {
+  const UIDK = "mock:uid" + (slot ? ":" + slot : "");
   const LS = "mdb:";
   const ch = new BroadcastChannel("mockdb");
   let mem = null;
@@ -18,10 +19,10 @@ export function createMockBackend() {
   const ACC = "mock:accounts";
   const accounts = () => JSON.parse(localStorage.getItem(ACC) || "{}");
   const saveAcc = a => localStorage.setItem(ACC, JSON.stringify(a));
-  let uid = sessionStorage.getItem("mock:uid") || null;
+  let uid = sessionStorage.getItem(UIDK) || null;
   const authCbs = new Set();
   const cur = () => { if (!uid) return null; const a = Object.values(accounts()).find(x => x.uid === uid); return a ? { uid, email: a.email, verified: !!a.verified, name: a.name } : null; };
-  const setUid = u => { uid = u; if (u) sessionStorage.setItem("mock:uid", u); else sessionStorage.removeItem("mock:uid"); setTimeout(() => authCbs.forEach(cb => cb(cur())), 10); };
+  const setUid = u => { uid = u; if (u) sessionStorage.setItem(UIDK, u); else sessionStorage.removeItem(UIDK); setTimeout(() => authCbs.forEach(cb => cb(cur())), 10); };
   window.__mockVerify = email => { const a = accounts(); if (a[email]) { a[email].verified = true; saveAcc(a); } };
   const auth = {
     current: cur,
@@ -38,6 +39,7 @@ export function createMockBackend() {
     async refresh() { await tick(10); return cur(); },
     async reset() {},
     async signOut() { setUid(null); },
+    async remove(email, pass) { await tick(20); const a = accounts(); if (a[email]?.pass !== pass) throw err("auth/invalid-credential"); delete a[email]; saveAcc(a); setUid(null); },
     async setName() {},
     idToken: async () => (uid ? "mock-token-" + uid : null),
   };
@@ -56,6 +58,7 @@ export function createMockBackend() {
     if (s[0] === "data" && s[1] === "users") return s[2] === me();
     if (["profiles", "people", "presence"].includes(s[0])) return s[1] === me();
     if (s[0] === "outbox") return s[1] === me();
+    if (s[0] === "invites") { const c = read(p); return /^[2-9A-HJ-NP-Z]{9}$/.test(s[1]) && (!c || c.uid === me()) && (v === null ? !!c : v.uid === me()); }
     if (s[0] === "lookup") return !!verifiedEmail() && s[1] === verifiedEmail() && (v === null || v.uid === me());
     if (s[0] === "knock") return v === null ? (s[1] === me() || s[3] === me()) : s[3] === me();
     return false;
@@ -103,6 +106,11 @@ export function createMockBackend() {
     async find(email) { const d = read("lookup/" + email); return d?.uid || null; },
     async claim() { const e = verifiedEmail(); if (e) await docRef("lookup/" + e).set({ uid: me(), at: Date.now() }); },
   };
+  const invites = {
+    async find(code) { await tick(); return read("invites/" + code)?.uid || null; },
+    add: code => docRef("invites/" + code).set({ uid: me(), at: Date.now() }),
+    remove: code => docRef("invites/" + code).delete(),
+  };
   const presence = {
     set: fields => docRef("presence/" + me()).set({ ...fields, at: Date.now() }).catch(() => {}),
     watch: (id, cb) => docRef("presence/" + id).onSnapshot(s => cb(s.exists ? s.data() : null)),
@@ -113,5 +121,5 @@ export function createMockBackend() {
     async get(id) { await tick(20); const v = localStorage.getItem("mfile:" + id); if (v === null) throw err("not-found"); return Uint8Array.from(atob(v), c => c.charCodeAt(0)); },
     async remove(id) { localStorage.removeItem("mfile:" + id); },
   };
-  return { auth, db, people, lookup, presence, files, kind: "mock" };
+  return { auth, db, people, lookup, invites, presence, files, kind: "mock" };
 }

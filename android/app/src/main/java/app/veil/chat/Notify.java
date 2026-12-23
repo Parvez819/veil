@@ -76,19 +76,36 @@ final class Notify {
         return sb.toString();
     }
 
-    /** Replaces the quiet list (hidden + blocked contacts) from a JSON array of ids. */
-    static void setQuiet(Context c, String json) {
+    /** Replaces one profile's quiet list (hidden + blocked contacts) from a JSON array of ids. */
+    static void setQuiet(Context c, String json, String me) {
         Set<String> out = new HashSet<>();
         try {
             JSONArray a = new JSONArray(json);
             for (int i = 0; i < a.length(); i++) out.add(hash(c, a.getString(i)));
         } catch (Exception ignored) { }
-        prefs(c).edit().putStringSet("quiet", out).apply();
+        prefs(c).edit().remove("quiet").putStringSet("quiet_" + hash(c, me), out).apply();
     }
 
-    static boolean isQuiet(Context c, String id) {
-        Set<String> q = prefs(c).getStringSet("quiet", null);
-        return q != null && q.contains(hash(c, id));
+    /** "to" is the profile the message is for. Without it (older server) any profile's list counts. */
+    static boolean isQuiet(Context c, String id, String to) {
+        SharedPreferences p = prefs(c);
+        String h = hash(c, id);
+        for (String k : p.getAll().keySet()) {
+            if (!k.equals("quiet") && !k.startsWith("quiet_")) continue;
+            if (to != null && k.startsWith("quiet_") && !k.equals("quiet_" + hash(c, to))) continue;
+            Set<String> q = p.getStringSet(k, null);
+            if (q != null && q.contains(h)) return true;
+        }
+        return false;
+    }
+
+    /** Remembers which profile the app has open, as a salted hash. */
+    static void setActive(Context c, String me) {
+        prefs(c).edit().putString("active", hash(c, me)).apply();
+    }
+
+    static boolean isActive(Context c, String to) {
+        return to == null || hash(c, to).equals(prefs(c).getString("active", ""));
     }
 
     static void show(Context c, String from, String name) {
