@@ -56,7 +56,7 @@ async function signUp(p, name, email, pass, code, shots) {
   await p.fill("#auth-name", name); await p.fill("#auth-email", email); await p.fill("#auth-pass", pass);
   if (shots) await shot(p, "s02-signup");
   await p.click("#auth-go");
-  await p.waitForSelector("#verify:not([hidden])");
+  await p.waitForSelector("#verify:not([hidden])", { timeout: 25000 }).catch(async e => { console.log("sign-up stuck:", await p.evaluate(() => [...document.querySelectorAll("[id$=err], #auth-go")].map(x => x.id + ":" + x.textContent).join(" | "))); throw e; });
   if (shots) await shot(p, "s03-verify");
   await p.click("#verify-done");
   await p.waitForFunction(() => document.querySelector("#verify-err").textContent.includes("Not verified"));

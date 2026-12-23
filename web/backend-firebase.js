@@ -8,10 +8,7 @@ import {
   sendPasswordResetEmail, signOut, updateProfile, deleteUser,
 } from "firebase/auth";
 import { getStorage, ref as sref, uploadBytes, getBytes, deleteObject } from "firebase/storage";
-import {
-  initializeFirestore, memoryLocalCache, doc, collection, getDoc, setDoc, updateDoc, deleteDoc,
-  onSnapshot, query, where, orderBy, limit, getDocs, getDocFromServer,
-} from "firebase/firestore";
+import { initializeFirestore, memoryLocalCache, doc, collection, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, limit, getDocs, getDocFromServer, runTransaction } from "firebase/firestore";
 
 const CODES = {
   "permission-denied": "invalid_argument", unauthenticated: "invalid_argument", "invalid-argument": "invalid_argument",
@@ -126,6 +123,16 @@ export function createBackend(config, slot = "") {
     async add(code) { const u = cur(); if (!u) throw { code: "invalid_argument" }; await setDoc(doc(fs, "invites", code), { uid: u.uid, at: Date.now() }).catch(rethrow); },
     async remove(code) { await deleteDoc(doc(fs, "invites", code)).catch(rethrow); },
   };
+  // Scheduled messages. Every change is a transaction, so it can't collide with the server sending one,
+  // and it fails straight away without internet instead of waiting silently.
+  const inTime = p => Promise.race([p, new Promise((_, no) => setTimeout(() => no({ code: "unavailable" }), 15000))]);
+  const later = {
+    watch(cb) { return onSnapshot(query(collection(fs, "later"), where("uid", "==", cur()?.uid || "")), s => cb(s.docs.map(d => ({ id: d.id, ...d.data() }))), e => console.warn("scheduled", e?.code)); },
+    put: (id, data) => inTime(runTransaction(fs, async tx => { const r = doc(fs, "later", id); await tx.get(r); tx.set(r, data); })).catch(rethrow),
+    // Both give false when the message has already gone.
+    change: (id, data) => inTime(runTransaction(fs, async tx => { const r = doc(fs, "later", id); if (!(await tx.get(r)).exists()) return false; tx.update(r, data); return true; })).catch(rethrow),
+    take: id => inTime(runTransaction(fs, async tx => { const r = doc(fs, "later", id); if (!(await tx.get(r)).exists()) return false; tx.delete(r); return true; })).catch(rethrow),
+  };
   const presence = {
     set(fields) { const u = cur(); if (!u) return Promise.resolve(); return setDoc(doc(fs, "presence", u.uid), { ...fields, at: Date.now() }).catch(() => {}); },
     watch(id, cb) { return onSnapshot(doc(fs, "presence", id), s => cb(s.exists() ? s.data() : null), () => {}); },
@@ -144,5 +151,5 @@ export function createBackend(config, slot = "") {
     },
     async remove(fileId) { await deleteObject(sref(store, "chat-files/" + fileId)).catch(rethrow); },
   };
-  return { auth: authApi, db, people, lookup, invites, presence, files, kind: "firebase" };
+  return { auth: authApi, db, people, lookup, invites, later, presence, files, kind: "firebase" };
 }

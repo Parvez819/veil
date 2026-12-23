@@ -12,7 +12,7 @@ gcloud config set project "$PROJECT" >/dev/null
 
 echo "==> Turning on the Google Cloud services the function needs (first time takes a minute)"
 gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
-  run.googleapis.com fcm.googleapis.com firestore.googleapis.com --quiet
+  run.googleapis.com fcm.googleapis.com firestore.googleapis.com cloudscheduler.googleapis.com --quiet
 
 SA="$(gcloud iam service-accounts list --filter='email~^firebase-adminsdk' --format='value(email)' | head -n1)"
 if [ -z "$SA" ]; then echo "Couldn't find the Firebase Admin service account in $PROJECT."; exit 1; fi
@@ -23,6 +23,18 @@ gcloud functions deploy notify --gen2 --runtime=nodejs22 --region="$REGION" --so
   --entry-point=notify --trigger-http --allow-unauthenticated --service-account="$SA" \
   --memory=256Mi --max-instances=3 --quiet
 
+echo "==> Deploying the scheduled-message sender (about 2-4 minutes)"
+gcloud functions deploy later --gen2 --runtime=nodejs22 --region="$REGION" --source=. \
+  --entry-point=later --trigger-http --no-allow-unauthenticated --service-account="$SA" \
+  --set-env-vars="PROJECT=$PROJECT" --memory=256Mi --max-instances=1 --timeout=55s --quiet
+gcloud functions add-invoker-policy-binding later --region="$REGION" --member="serviceAccount:$SA" --quiet >/dev/null
+
+echo "==> Setting the timer: once a minute"
+LATER="$(gcloud functions describe later --gen2 --region="$REGION" --format='value(serviceConfig.uri)')"
+if gcloud scheduler jobs describe veil-later --location="$REGION" >/dev/null 2>&1; then VERB=update; else VERB=create; fi
+gcloud scheduler jobs "$VERB" http veil-later --location="$REGION" --schedule="* * * * *" --http-method=POST \
+  --uri="$LATER" --oidc-service-account-email="$SA" --oidc-token-audience="$LATER" --attempt-deadline=60s --quiet >/dev/null
+
 echo "==> Keeping old build images from piling up (stays inside the free storage quota)"
 gcloud artifacts repositories set-cleanup-policies gcf-artifacts --location="$REGION" \
   --policy=<(echo '[{"name":"keep-latest","action":{"type":"Keep"},"mostRecentVersions":{"keepCount":2}},{"name":"delete-old","action":{"type":"Delete"},"condition":{"olderThan":"1d"}}]') \
@@ -30,4 +42,5 @@ gcloud artifacts repositories set-cleanup-policies gcf-artifacts --location="$RE
 
 URL="https://${REGION}-${PROJECT}.cloudfunctions.net/notify"
 echo
-echo "Done. Veil notifications are live at: $URL"
+echo "Done. Alerts are live at: $URL"
+echo "Scheduled messages are checked once a minute."

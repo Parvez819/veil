@@ -12,10 +12,12 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
 
 /**
@@ -95,6 +97,31 @@ final class Notify {
             if (to != null && k.startsWith("quiet_") && !k.equals("quiet_" + hash(c, to))) continue;
             Set<String> q = p.getStringSet(k, null);
             if (q != null && q.contains(h)) return true;
+        }
+        return false;
+    }
+
+    /** Muted and archived chats of one profile: a JSON object of id to end time. They fall silent until then. */
+    static void setMuted(Context c, String json, String me) {
+        Set<String> out = new HashSet<>();
+        try {
+            JSONObject o = new JSONObject(json);
+            for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String id = it.next();
+                out.add(hash(c, id) + ":" + o.getLong(id));
+            }
+        } catch (Exception ignored) { }
+        prefs(c).edit().putStringSet("muted_" + hash(c, me), out).apply();
+    }
+
+    static boolean isMuted(Context c, String id, String to) {
+        if (to == null) return false;
+        Set<String> q = prefs(c).getStringSet("muted_" + hash(c, to), null);
+        if (q == null) return false;
+        String h = hash(c, id) + ":";
+        for (String s : q) {
+            if (!s.startsWith(h)) continue;
+            try { return Long.parseLong(s.substring(h.length())) > System.currentTimeMillis(); } catch (NumberFormatException e) { return false; }
         }
         return false;
     }

@@ -6,6 +6,8 @@ import * as D from "./door.js";
 import * as VC from "./voice.js";
 import * as PH from "./photo.js";
 import * as IN from "./invite.js";
+import * as K from "./marks.js";
+import * as L from "./later.js";
 
 export function start(makeBackend, CONFIG, ext = {}) {
 const SD = ext.sudoku || null; // the Sudoku app shown over the messenger once a secret code is set
@@ -34,6 +36,8 @@ const S = {
   open: null, inVault: false, vaultOpen: null, reply: null, drafts: new Map(),
   myReady: false, bootTs: Date.now(), seen: new Set(), lastAct: Date.now(), passFails: 0, passUntil: 0,
   front: false, askNotifyLater: false,
+  marks: K.cleanMarks(null), marksReady: false, myReac: new Map(), later: new Map(), laterRaw: [],
+  edit: null, sel: null, find: null, inArch: false, newBelow: 0,
 };
 // A chat can be hidden in the real space (S.hidden) or in the decoy space (S.dhidden), never both.
 const isHid = id => S.hidden.has(id) || S.dhidden.has(id);
@@ -49,6 +53,7 @@ const P = {
   push: () => `data/users/${S.me}/push`,
   invite: () => `data/users/${S.me}/invite`,
   more: () => `data/users/${S.me}/more`,
+  marks: () => `data/users/${S.me}/marks`,
   profile: id => `profiles/${id}`,
   box: id => `outbox/${id}/b`,
   doc: (id, docId) => `outbox/${id}/b/${docId}`,
@@ -398,6 +403,13 @@ async function enter(isNew) {
     for (const k in r) if (typeof r[k] === "number" && r[k] > (S.reads[k] || 0)) S.reads[k] = r[k];
     render();
   }, listenErr);
+  db.doc(P.marks()).onSnapshot(async s => {
+    if (s.metadata.fromCache || marksBusy || wq.get(P.marks())?.busy) return;
+    let o = null; try { o = s.exists ? JSON.parse((await V.openSet(S.keys.acctKey, s.data().set))[0] || "null") : null; } catch {} // unreadable after a key reset
+    if (marksBusy) return;
+    S.marks = K.cleanMarks(o); S.marksReady = true; render();
+  }, listenErr);
+  S.B.later.watch(list => { S.laterRaw = list; openLater(); });
   db.doc(P.contacts()).onSnapshot(s => {
     if (s.metadata.fromCache || s.metadata.hasPendingWrites || wq.get(P.contacts())?.busy) return;
     const d = s.exists ? JSON.parse(JSON.stringify(s.data())) : {};
@@ -467,11 +479,18 @@ function maybeAskNotify() {
   });
 }
 // Hidden and blocked chats never notify. The phone keeps only salted hashes of these ids.
-let lastQuiet = null, lastNameFlag = null;
+let lastQuiet = null, lastNameFlag = null, lastMuted = null;
 function syncNative() {
   if (!NATIVE || !S.vaultLoaded || !S.contactsLoaded) return;
   const q = JSON.stringify([...new Set([...S.hidden, ...S.dhidden, ...Object.keys(S.contacts.blocked)])].sort());
   if (q !== lastQuiet) { lastQuiet = q; native("setQuiet", q, S.me); }
+  if (S.marksReady) {
+    const now = Date.now(), out = {};
+    for (const [id, t] of Object.entries(S.marks.mute)) if (t > now) out[id] = t;
+    for (const id of Object.keys(S.marks.arch)) out[id] = FOREVER;
+    const mu = JSON.stringify(out);
+    if (mu !== lastMuted) { lastMuted = mu; native("setMuted", mu, S.me); }
+  }
   const nm = S.settings.notifyName !== false;
   if (nm !== lastNameFlag) { lastNameFlag = nm; native("setNotifyName", nm); }
 }
@@ -539,6 +558,7 @@ async function onProfile(id, snap) {
   S.peerDocs.set(id, new Map());
   entry.unsub = S.db.collection(P.box(id)).where("tag", "==", pk.inn).onSnapshot(s => onPeerBox(id, s), listenErr);
   rebuildSoon(id);
+  openLater();
   render();
 }
 
@@ -579,16 +599,19 @@ async function rebuild(peer) {
   for (const [id, d] of S.myDocs) if (d.k === "m" && d.tag === p.out && d.dev !== S.device) mine.set(id, d);
   for (const [id, d] of S.local) if (d.tag === p.out) mine.set(id, d);
   for (const d of mine.values()) for (const m of d.m || []) recs.push([S.me, p.out, m]);
-  let peerState = null;
+  let peerState = null, theirs = {};
   for (const d of (S.peerDocs.get(peer) || new Map()).values()) {
     if (d.tag !== p.inn) continue;
     if (d.k === "s") peerState = d;
+    else if (d.k === "r") theirs = await openReac(p, peer, p.inn, d);
     else if (d.k === "m") for (const m of d.m || []) recs.push([peer, p.inn, m]);
   }
   if (!S.myState.has(peer)) {
     const sd = S.myDocs.get(`${p.out}_s`);
     if (sd) S.myState.set(peer, { dl: sd.dl || 0, rd: sd.rd || 0 });
   }
+  const myR = S.myDocs.get(`${p.out}_r`), localR = S.myReac.get(peer);
+  const mineRe = localR && localR.ts >= (myR?.ts || 0) ? localR.map : myR ? await openReac(p, S.me, p.out, myR) : {};
   const byId = new Map();
   for (const [from, tag, r] of recs) {
     if (!r || typeof r.id !== "string" || typeof r.ts !== "number") continue;
@@ -607,7 +630,7 @@ async function rebuild(peer) {
     if (it.body?.t === "sys" && it.body.k === "ttl") ttl = Number(it.body.v) || 0;
     if (it.from === peer && it.ts > maxIn) maxIn = it.ts;
   }
-  S.chats.set(peer, { items, peerState, ttl, maxIn });
+  S.chats.set(peer, { peer, items, peerState, ttl, maxIn, mine: mineRe, theirs });
   if (maxIn && S.myReady) {
     const st = S.myState.get(peer) || { dl: 0, rd: 0 };
     if (maxIn > (st.dl || 0)) { st.dl = maxIn; S.myState.set(peer, st); saveState(peer); }
@@ -617,7 +640,7 @@ async function rebuild(peer) {
     S.seen.add(it.id);
     if (it.del || it.body?.t === "sys") continue;
     const visibleHere = S.open === peer && document.visibilityState === "visible";
-    if (!visibleHere && !isHid(peer)) toast(`New message from ${nameOf(peer)}`);
+    if (!visibleHere && !isHid(peer) && !K.isMuted(S.marks, peer) && !S.marks.arch[peer]) toast(`New message from ${nameOf(peer)}`);
   }
   if (S.open === peer) markRead(peer);
 }
@@ -637,6 +660,7 @@ function markRead(peer) {
   if (document.visibilityState !== "visible" || S.front) return;
   if (S.hidden.has(peer) && S.vaultOpen !== "real") return;
   if (S.dhidden.has(peer) && S.vaultOpen !== "decoy") return;
+  if (S.marks.un[peer]) { delete S.marks.un[peer]; saveMarks(); }
   if (c.maxIn > (S.reads[peer] || 0)) {
     S.reads[peer] = c.maxIn;
     clearTimeout(readsT); readsT = setTimeout(() => save(P.reads(), () => ({ r: { ...S.reads } })).catch(() => {}), 1200);
@@ -644,7 +668,11 @@ function markRead(peer) {
   const st = S.myState.get(peer) || { dl: 0, rd: 0 };
   if (S.settings.receipts !== false && c.maxIn > (st.rd || 0)) { st.rd = c.maxIn; S.myState.set(peer, st); saveState(peer); }
 }
-const visibleItems = (c, now = Date.now()) => (c?.items || []).filter(it => !(it.body?.e && it.ts + it.body.e * 1000 <= now));
+const keyOf = it => `${it.from}|${it.id}`;
+const visibleItems = (c, now = Date.now()) => {
+  const cut = S.marks.clear[c?.peer] || 0, gone = S.marks.gone;
+  return (c?.items || []).filter(it => !(it.body?.e && it.ts + it.body.e * 1000 <= now) && it.ts > cut && !gone[keyOf(it)]);
+};
 function unreadOf(peer) {
   const c = S.chats.get(peer); if (!c) return 0;
   const r = S.reads[peer] || 0;
@@ -713,6 +741,11 @@ function prune() {
     d.m = d.m.filter(m => { if (m.del) return true; const b = S.dec.get(ck(d.tag, m)); return !(b && b.e && m.ts + b.e * 1000 <= now); });
     if (d.m.length !== before) save(P.doc(S.me, bid), () => S.local.get(bid) || null).catch(() => {});
   }
+  // Messages the server sent on schedule sit in entries of their own.
+  for (const [bid, d] of S.myDocs) {
+    if (d.k !== "m" || !String(d.dev || "").startsWith("s.") || !d.m?.length) continue;
+    if (d.m.every(m => { const b = S.dec.get(ck(d.tag, m)); return b && b.e && m.ts + b.e * 1000 <= now; })) { S.myDocs.delete(bid); save(P.doc(S.me, bid), () => null).catch(() => {}); }
+  }
 }
 function tick() { computePresence(); render(); prune(); }
 
@@ -745,7 +778,16 @@ function setPresence(heartbeat) {
   if (!S.B || !S.entered) return;
   const showMe = S.settings.online !== false && document.visibilityState === "visible" && !S.front;
   S.presAt = Date.now();
-  S.B.presence.set({ on: showMe, ty: showMe && S.typingTag ? S.typingTag : null });
+  if (showMe) { lastHere = S.presAt; try { localStorage.setItem("veil:ls:" + PROF, lastHere); } catch {} }
+  S.B.presence.set({ on: showMe, ty: showMe && S.typingTag ? S.typingTag : null, ls: seenAt() });
+}
+let lastHere = 0; try { lastHere = Number(localStorage.getItem("veil:ls:" + PROF)) || 0; } catch {}
+const seenAt = () => (S.settings.online === false ? null : lastHere || null);
+const goOffline = () => S.B.presence.set({ on: false, ty: null, ls: seenAt() });
+function lastSeen(peer) {
+  const t = S.pres[peer]?.ls;
+  if (S.settings.online === false || typeof t !== "number" || S.online.has(peer)) return "";
+  return `Last seen ${fmtDay(t).replace(/^(Today|Yesterday)$/, x => x.toLowerCase())} at ${fmtTime(t)}`;
 }
 function computePresence() {
   const now = Date.now(), on = new Set(), ty = new Map();
@@ -839,8 +881,9 @@ function chatRows(ids, q) {
   return ids.map(id => {
     const c = S.chats.get(id), vis = visibleItems(c), last = vis[vis.length - 1];
     return { id, last, ts: last?.ts || 0, unread: unreadOf(id) };
-  }).filter(r => r.last || S.drafts.get(r.id)).filter(r => !q || nameOf(r.id).toLowerCase().includes(q) || preview(r.last, r.id).toLowerCase().includes(q))
-    .sort((a, b) => b.ts - a.ts);
+  }).map(r => { const cut = S.marks.clear[r.id] || 0; r.ts ||= cut; r.cleared = !!cut; return r; })
+    .filter(r => r.last || r.cleared || S.drafts.get(r.id)).filter(r => !q || nameOf(r.id).toLowerCase().includes(q))
+    .sort((a, b) => !!S.marks.pin[b.id] - !!S.marks.pin[a.id] || b.ts - a.ts);
 }
 function rowHtml(r) {
   const typing = S.typing.has(r.id), draft = S.drafts.get(r.id);
@@ -852,19 +895,24 @@ function rowHtml(r) {
     const tm = r.last?.body?.e ? ico("timer") : "";
     pv = `${mineTick}${tm}<span style="overflow:hidden;text-overflow:ellipsis">${esc(preview(r.last, r.id))}</span>`;
   }
-  return `<button class="row ${r.unread ? "unread" : ""} ${S.open === r.id ? "on" : ""}" data-peer="${esc(r.id)}" role="listitem">
+  const un = !r.unread && !!S.marks.un[r.id];
+  const marks = (S.marks.pin[r.id] ? ico("pin") : "") + (K.isMuted(S.marks, r.id) ? ico("mute") : "");
+  return `<button class="row ${r.unread || un ? "unread" : ""} ${S.open === r.id ? "on" : ""}" data-peer="${esc(r.id)}" role="listitem">
     <img class="av" src="${esc(avOf(r.id))}" alt="">${S.online.has(r.id) ? `<i class="dot-on"></i>` : ""}
     <span><span class="nm">${esc(nameOf(r.id))}${isVerified(r.id) ? `<span class="vbadge" title="Verified">${ico("shield")}</span>` : ""}${!isContact(r.id) ? `<span class="tag">New</span>` : ""}</span><span class="pv">${pv}</span></span>
-    <span class="rt"><span>${r.ts ? esc(fmtList(r.ts)) : ""}</span>${r.unread ? `<span class="badge">${r.unread > 99 ? "99+" : r.unread}</span>` : `<span style="height:22px"></span>`}</span>
+    <span class="rt"><span>${r.ts ? esc(fmtList(r.ts)) : ""}</span><span class="rm">${marks}${r.unread ? `<span class="badge">${r.unread > 99 ? "99+" : r.unread}</span>` : un ? `<span class="badge" aria-label="Marked as unread"></span>` : ""}</span></span>
   </button>`;
 }
 function drawList() {
   const q = $("search-pin").value.trim().toLowerCase();
-  const ids = [...S.pairs.keys()].filter(id => !isHid(id));
-  const rows = chatRows(ids, q);
+  const all = chatRows([...S.pairs.keys()].filter(id => !isHid(id)), q), arch = all.filter(r => S.marks.arch[r.id]);
+  if (S.inArch && (!arch.length || q)) S.inArch = false;
+  const rows = q ? all : S.inArch ? arch : all.filter(r => !S.marks.arch[r.id]);
+  const hits = q.length > 1 ? searchAll(q) : [];
+  const archRow = !q && arch.length ? `<button class="archrow" data-act="arch">${ico(S.inArch ? "back" : "arch")}<span>${S.inArch ? "Back to all chats" : "Archived"}</span><small>${S.inArch ? "" : arch.length}</small></button>` : "";
   let html;
-  if (rows.length) html = rows.map(rowHtml).join("");
-  else if (q) html = `<div class="empty"><p>No matching chats.</p></div>`;
+  if (rows.length || hits.length || archRow) html = archRow + rows.map(rowHtml).join("") + (hits.length ? `<h2 class="hd">Messages</h2>${hits.map(hitHtml).join("")}` : "");
+  else if (q) html = `<div class="empty"><p>Nothing found.</p></div>`;
   else if (PROF) html = `<div class="empty"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><h2>You're ${esc(myName())} here</h2><p>This profile has no chats yet. Share its invite code and friends can add you with that alone.</p><button class="btn ink" id="empty-code">Get my invite code</button><button class="btn ghost" id="empty-new">Add someone</button></div>`;
   else html = `<div class="empty"><h2>Quiet in here</h2><p>Add a friend by their email or invite code to start an encrypted conversation.</p><button class="btn pri" id="empty-new">${ico("compose")}New chat</button><button class="link" id="empty-invite">Invite a friend to Veil</button></div>`;
   const el = $("list");
@@ -890,22 +938,29 @@ function drawChat() {
   const peer = S.open, has = !!peer && S.pairs.has(peer);
   $("chat-empty").hidden = has; $("chat-top").hidden = !has; $("msgs").hidden = !has;
   $("composer").hidden = !has; $("readonly").hidden = true;
-  $("replybar").hidden = !has || !S.reply;
+  $("replybar").hidden = !has || !(S.reply || S.edit) || !!S.sel;
+  $("selbar").hidden = $("seltop").hidden = !has || !S.sel; $("findbar").hidden = !has || !S.find; $("findnav").hidden = !has || !S.find;
+  if (has && (S.sel || S.find)) $("composer").hidden = true;
+  if (has && (S.sel || S.find)) $("chat-top").hidden = true;
   $("reqbar").hidden = !has || isContact(peer);
   $("chat").classList.toggle("vault-mode", has && isHid(peer));
-  if (!has) { if (lastChatPeer) { $("msgs").innerHTML = ""; lastChatHtml = ""; } lastChatPeer = null; return; }
+  if (!has) { $("tolast").hidden = true; if (lastChatPeer) { $("msgs").innerHTML = ""; lastChatHtml = ""; } lastChatPeer = null; return; }
   if (!isContact(peer)) $("req-text").textContent = `${nameOf(peer)} isn't in your contacts. Only reply if you know them.`;
   $("chat-name").innerHTML = esc(nameOf(peer)) + (isHid(peer) ? ` <span class="vbadge" title="Hidden chat">${ico("eyeoff")}</span>` : "");
   $("chat-av").src = avOf(peer);
   const st = $("chat-status");
   if (S.typing.has(peer)) { st.className = "live"; st.innerHTML = "typing…"; }
   else if (S.online.has(peer)) { st.className = "live"; st.innerHTML = "online"; }
+  else if (lastSeen(peer)) { st.className = ""; st.textContent = lastSeen(peer); }
   else if (isVerified(peer)) { st.className = ""; st.innerHTML = `${ico("shield")}Verified · end-to-end encrypted`; }
   else { st.className = ""; st.innerHTML = `${ico("lock")}End-to-end encrypted`; }
   const c = S.chats.get(peer);
   $("ttl-ind").hidden = !c?.ttl;
   if (S.reply) { $("reply-who").textContent = S.reply.from === S.me ? "You" : nameOf(peer); $("reply-text").textContent = S.reply.x; }
+  if (S.edit) { $("reply-who").textContent = "Editing message"; $("reply-text").textContent = S.edit.later ? "Changes the message before it's sent" : "For 15 minutes after sending"; }
   const items = visibleItems(c);
+  if (S.sel) for (const k of S.sel) if (!items.some(it => keyOf(it) === k)) S.sel.delete(k);
+  if (S.find) S.find.hits = findHits(items);
   const out = [`<button class="e2e" data-act="verify">${ico("lock")}<span>Messages are end-to-end encrypted. Only you and ${esc(nameOf(peer))} can read them. Tap to verify.</span></button>`];
   const changedAt = S.settings.changed?.[peer];
   let prev = null, lastDay = "", changedShown = false;
@@ -923,52 +978,79 @@ function drawChat() {
     else if (it.bad) inner = "Couldn't decrypt this message";
     else {
       const r = it.body.r;
-      const q = r ? `<span class="q"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
+      const q = r ? `<span class="q" data-q="${esc(`${r.w}|${r.id}`)}"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
       inner = it.body?.t === "img"
         ? photoUrls.has(it.body.f)
           ? `<img class="ph-img" alt="Photo" draggable="false" data-id="${esc(it.body.f)}" src="${photoUrls.get(it.body.f)}" style="${photoBox(it.body)}">`
           : `<button class="ph" type="button" data-photo="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" style="${photoBox(it.body)}">${photoFailed.has(it.body.f) ? "Photo · tap to retry" : "Loading photo…"}</button>`
         : it.body?.t === "voice"
         ? `<button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button>`
-        : q + linkify(it.body.x || "");
+        : S.find?.q ? markText(it.body.x || "", S.find.q) : linkify(it.body.x || "");
+      inner = (it.body.fw ? `<span class="fwd">${ico("fwd")}Forwarded</span>` : "") + q + inner;
     }
-    const meta = `<span class="meta">${it.body?.e ? `<span class="tm">${ico("timer", "width:14px;height:14px")}</span>` : ""}${esc(fmtTime(it.ts))}${me && !it.del ? ticks(it, peer) : ""}</span>`;
-    out.push(`<div class="${cls}" data-mid="${esc(it.id)}" data-from="${esc(it.from)}">${inner}${meta}</div>`);
+    const key = keyOf(it), re = it.del ? [] : K.chips(c.mine, c.theirs, key);
+    const reHtml = re.length ? `<span class="res">${re.map(x => `<button class="re ${x.mine ? "mine" : ""}" type="button" data-e="${esc(x.e)}" aria-label="${esc(x.e)} ${x.n}${x.mine ? ", yours" : ""}">${esc(x.e)}${x.n > 1 ? `<i>${x.n}</i>` : ""}</button>`).join("")}</span>` : "";
+    const meta = `<span class="meta">${it.body?.e ? `<span class="tm">${ico("timer", "width:14px;height:14px")}</span>` : ""}${S.marks.star[key] ? `<span class="stm" aria-label="Starred">${ico("star")}</span>` : ""}${it.body?.ed ? "Edited " : ""}${esc(fmtTime(it.ts))}${me && !it.del ? ticks(it, peer) : ""}</span>`;
+    const at = S.find && S.find.hits[S.find.i] === key ? " hit-now" : "";
+    const bubble = `<div class="${cls}${re.length ? " has-re" : ""}${at}" data-key="${esc(key)}" data-mid="${esc(it.id)}" data-from="${esc(it.from)}">${inner}${meta}${reHtml}</div>`;
+    out.push(S.sel ? `<div class="srow ${S.sel.has(key) ? "on" : ""}"><i class="ck">${S.sel.has(key) ? ico("check") : ""}</i>${bubble}</div>` : bubble);
     prev = it;
   }
   if (changedAt && !changedShown) pushChanged();
+  const waiting = S.sel || S.find ? [] : laterList().filter(x => x.to === peer);
+  if (waiting.length) out.push(`<div class="sys">Only you can see ${waiting.length === 1 ? "this" : "these"} until ${waiting.length === 1 ? "it's" : "they're"} sent</div>`);
+  for (const w of waiting) out.push(`<div class="b me wait" data-later="${esc(w.id)}">${w.bad ? "This message can't be opened any more" : linkify(w.body.x || "")}<span class="meta">${ico("clock")}${esc(L.whenText(w.at))}</span></div>`);
   if (S.typing.has(peer)) out.push(`<div class="typing" aria-label="typing"><i></i><i></i><i></i></div>`);
+  if (S.sel) $("sel-n").textContent = `${S.sel.size} selected`;
+  if (S.find) $("find-n").textContent = !S.find.q ? "" : S.find.hits.length ? `${S.find.hits.length - S.find.i} of ${S.find.hits.length}` : "No matches";
   const html = out.join("");
   const box = $("msgs");
   if (html === lastChatHtml && lastChatPeer === peer) return;
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const switched = lastChatPeer !== peer;
+  const inc = items.filter(it => it.from === peer).length;
+  if (switched || near) S.newBelow = 0; else if (inc > S.lastInc) S.newBelow += inc - S.lastInc;
+  S.lastInc = inc;
+  // Only a message that just arrived moves in; the rest of the chat stays still.
+  const old = switched ? null : new Set([...box.querySelectorAll(".b[data-key]")].map(b => b.dataset.key));
   box.innerHTML = html; lastChatHtml = html; lastChatPeer = peer;
+  if (old) for (const b of box.querySelectorAll(".b[data-key]")) if (!old.has(b.dataset.key)) b.classList.add("fresh");
   photoWatch.disconnect();
   for (const b of box.querySelectorAll(".ph")) if (!photoFailed.has(b.dataset.photo)) photoWatch.observe(b);
   // A photo that was deleted or has disappeared must not stay on screen.
   if (!$("viewer").hidden && !items.some(it => !it.del && it.body?.f === $("viewer").dataset.id)) closeViewer();
-  if (switched || near || S.forceBottom) { box.scrollTop = box.scrollHeight; S.forceBottom = false; }
+  if (S.find && !switched) { /* the search decides where to look */ }
+  else if (switched || near || S.forceBottom) { box.scrollTop = box.scrollHeight; S.forceBottom = false; S.newBelow = 0; }
+  drawToLast();
 }
+function drawToLast() {
+  const b = $("msgs"), far = !b.hidden && !S.sel && !S.find && b.scrollHeight - b.scrollTop - b.clientHeight > 260;
+  if (!far) S.newBelow = 0;
+  const t = $("tolast"); t.hidden = !far;
+  t.lastElementChild.textContent = S.newBelow ? `${S.newBelow} new` : "";
+}
+$("msgs").addEventListener("scroll", drawToLast, { passive: true });
+$("tolast").onclick = () => { const b = $("msgs"); b.scrollTop = b.scrollHeight; S.newBelow = 0; drawToLast(); };
 
 // ---------------- navigation ----------------
 
 function openChat(id) {
   if (!S.pairs.has(id)) return;
-  if (S.open && S.open !== id) S.drafts.set(S.open, $("draft").value);
-  S.open = id; S.reply = null; S.forceBottom = true;
+  if (S.open && S.open !== id) { stopEdit(); S.drafts.set(S.open, $("draft").value); }
+  S.open = id; S.reply = null; S.sel = S.find = null; S.forceBottom = true;
   $("draft").value = S.drafts.get(id) || ""; updateSend();
   $("app").classList.add("in-chat");
   draw(); autosize(); markRead(id);
   if (FINE) setTimeout(() => $("draft").focus(), 30);
 }
 function closeChat() {
+  stopEdit(); S.sel = S.find = null;
   if (S.open) { const v = $("draft").value; if (v.trim()) S.drafts.set(S.open, v); else S.drafts.delete(S.open); }
   stopTyping(); cancelVoice(); closeViewer();
   S.open = null; S.reply = null; $("app").classList.remove("in-chat"); render();
 }
 $("chat-back").onclick = closeChat;
-$("chat-who").onclick = () => S.open && verifySheet(S.open);
+$("chat-who").onclick = () => S.open && contactPage(S.open);
 $("chat-more").onclick = () => S.open && chatMenu(S.open);
 $("req-add").onclick = () => S.open && addKnocker(S.open);
 $("req-block").onclick = () => S.open && blockSheet(S.open);
@@ -990,13 +1072,23 @@ function wirePress(container, onTap, onHold, sel) {
 wirePress($("list"), el => openChat(el.dataset.peer), el => rowMenu(el.dataset.peer), ".row");
 wirePress($("vault-list"), el => openChat(el.dataset.peer), el => rowMenu(el.dataset.peer), ".row");
 wirePress($("msgs"), (el, e) => {
+  if (S.sel) { // choosing messages: a tap only picks
+    e.preventDefault(); if (!el.dataset.key) return;
+    S.sel.has(el.dataset.key) ? S.sel.delete(el.dataset.key) : S.sel.add(el.dataset.key);
+    if (!S.sel.size) S.sel = null;
+    return render();
+  }
   if (e.target.closest("a")) return;
+  const re = e.target.closest(".re"), q = e.target.closest(".q");
+  if (re) { e.preventDefault(); return react(S.open, el.dataset.key, re.dataset.e); }
+  if (q) return jumpTo(q.dataset.q);
+  if (el.dataset.later) return laterMenu(el.dataset.later);
   if (el.dataset.act === "verify") return verifySheet(S.open);
   if (el.dataset.mid && S.pending.get(el.dataset.mid) === "failed") retry(S.open, el.dataset.mid);
-}, el => { if (el.dataset.mid) msgMenu(el); }, ".b,.e2e,.sys.warn");
+}, el => { if (S.sel) return; if (el.dataset.mid) msgMenu(el); else if (el.dataset.later) laterMenu(el.dataset.later); }, ".b,.e2e,.sys.warn");
 // Links open in the phone's browser.
 document.addEventListener("click", e => {
-  const a = e.target.closest("a[href^='https://']"); if (!a) return;
+  const a = e.target.closest("a[href^='https://']"); if (!a || e.defaultPrevented) return;
   if (NATIVE && typeof NATIVE.openUrl === "function") { e.preventDefault(); native("openUrl", a.href); }
 });
 
@@ -1140,14 +1232,14 @@ async function sendPhotoNow(file, input) {
 }
 // Photos show by themselves as they come into view; a failed one waits for a tap.
 const photoWatch = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { photoWatch.unobserve(e.target); loadPhoto(e.target); } }, { rootMargin: "300px" });
-const photoButtons = id => [...$("msgs").querySelectorAll(".ph")].filter(b => b.dataset.photo === id);
+const photoButtons = id => [...document.querySelectorAll("#msgs .ph,#page .ph")].filter(b => b.dataset.photo === id);
 // The box has the same size before and after loading, so the chat doesn't jump.
 function photoBox(body) {
   const w = Number(body.w) || 4, h = Number(body.h) || 3;
   return `width:${Math.max(120, Math.round(Math.min(240, 320 * w / h)))}px;aspect-ratio:${w}/${h}`;
 }
 async function loadPhoto(b) {
-  const id = b.dataset.photo, mime = b.dataset.mime, p = S.pairs.get(S.open);
+  const id = b.dataset.photo, mime = b.dataset.mime, p = S.pairs.get(b.dataset.peer || S.open);
   if (!p || photoLoads.has(id) || photoUrls.has(id)) return;
   photoLoads.add(id); photoFailed.delete(id);
   for (const x of photoButtons(id)) x.textContent = "Loading photo\u2026";
@@ -1209,6 +1301,7 @@ $("viewer").addEventListener("pointercancel", liftTouch);
 $("composer").onsubmit = e => {
   e.preventDefault();
   const peer = S.open, x = $("draft").value.trim(); if (!peer || !x) return;
+  if (S.edit) return finishEdit(peer, x);
   const c = S.chats.get(peer);
   const body = { t: "text", x: x.slice(0, 4000) };
   if (S.reply) body.r = { id: S.reply.id, w: S.reply.from, x: S.reply.x.slice(0, 120) };
@@ -1218,7 +1311,7 @@ $("composer").onsubmit = e => {
   send(peer, body);
   $("draft").focus();
 };
-$("reply-x").onclick = () => { S.reply = null; render(); };
+$("reply-x").onclick = () => { stopEdit(); S.reply = null; render(); };
 
 // ---------------- sheets ----------------
 
@@ -1253,9 +1346,13 @@ window.veilBack = () => {
   if (!$("setcode").hidden) { if (SC.mode !== "new" && SC.mode !== "update" && !SC.busy) $("setcode").hidden = true; return true; }
   if (S.inGame) { closeGame(); return true; }
   if (!$("sheet").hidden) { closeSheet(); return true; }
-  if (!$("page").hidden) { closePage(); return true; }
+  if (!$("page").hidden) { pageGoBack(); return true; }
+  if (S.sel) { S.sel = null; render(); return true; }
+  if (S.find) { closeFind(); return true; }
+  if (S.edit) { stopEdit(); render(); return true; }
   if (S.open) { closeChat(); return true; }
   if (S.inVault) { lockVault(); return true; }
+  if (S.inArch) { S.inArch = false; render(); return true; }
   if (!$("auth").hidden) { show("welcome"); return true; }
   return false;
 };
@@ -1297,18 +1394,27 @@ window.veilResume = () => {
 };
 
 function rowMenu(peer) {
-  const hidden = isHid(peer);
+  const hidden = isHid(peer), muted = K.isMuted(S.marks, peer), unread = unreadOf(peer) > 0 || !!S.marks.un[peer];
   openSheet(`<div class="who-card" style="flex-direction:row;justify-content:flex-start;text-align:left;margin-bottom:6px"><img class="av sm" src="${esc(avOf(peer))}" alt=""><span class="nm">${esc(nameOf(peer))}</span></div>
     <div class="acts-list">
       ${hidden ? `<button class="act" data-act="unhide">${ico("eye")}<span>Unhide chat<small>Move it back to your chat list</small></span></button>`
                : `<button class="act" data-act="hide">${ico("eyeoff")}<span>Hide chat<small>Only shows up when you type your PIN in search</small></span></button>`}
-      <button class="act" data-act="read">${ico("read")}<span>Mark as read</span></button>
+      <button class="act" data-act="pin">${ico("pin")}<span>${S.marks.pin[peer] ? "Unpin" : "Pin to top"}</span></button>
+      <button class="act" data-act="mute">${ico("mute")}<span>${muted ? "Unmute" : "Mute"}<small>${muted ? muteText(peer) : "For 8 hours, a week or always"}</small></span></button>
+      ${hidden ? "" : `<button class="act" data-act="arch">${ico("arch")}<span>${S.marks.arch[peer] ? "Take out of archive" : "Archive"}<small>${S.marks.arch[peer] ? "" : "Out of your list, and silent"}</small></span></button>`}
+      ${unread ? `<button class="act" data-act="read">${ico("read")}<span>Mark as read</span></button>` : `<button class="act" data-act="unread">${ico("unread")}<span>Mark as unread</span></button>`}
+      <button class="act" data-act="clear">${ico("broom")}<span>Clear chat<small>Removes it for you only</small></span></button>
       <button class="act" data-act="verify">${ico("shield")}<span>Verify security code</span></button>
       <button class="act red" data-act="block">${ico("x")}<span>Block ${esc(nameOf(peer))}</span></button>
     </div>`, {
     hide: () => { closeSheet(); hideChat(peer); },
     unhide: () => { closeSheet(); unhideChat(peer); },
-    read: () => { closeSheet(); const c = S.chats.get(peer); if (c?.maxIn) { S.reads[peer] = c.maxIn; save(P.reads(), () => ({ r: { ...S.reads } })).catch(() => {}); render(); } },
+    pin: () => { closeSheet(); mark("pin", peer, S.marks.pin[peer] ? null : Date.now()); },
+    mute: () => (muted ? (closeSheet(), mark("mute", peer, null)) : muteSheet(peer)),
+    arch: () => { closeSheet(); const on = !S.marks.arch[peer]; if (mark("arch", peer, on ? Date.now() : null)) toast(on ? "Chat archived" : `${nameOf(peer)} is back in your chat list`); },
+    unread: () => { closeSheet(); mark("un", peer, Date.now()); },
+    clear: () => clearSheet(peer),
+    read: () => { closeSheet(); if (S.marks.un[peer]) mark("un", peer, null); const c = S.chats.get(peer); if (c?.maxIn) { S.reads[peer] = c.maxIn; save(P.reads(), () => ({ r: { ...S.reads } })).catch(() => {}); render(); } },
     verify: () => verifySheet(peer),
     block: () => blockSheet(peer),
   });
@@ -1317,11 +1423,15 @@ function chatMenu(peer) {
   const c = S.chats.get(peer), hidden = isHid(peer);
   openSheet(`<h2>${esc(nameOf(peer))}</h2>${S.contacts.c[peer]?.e ? `<p class="muted small">${esc(S.contacts.c[peer].e)}</p>` : ""}
     <div class="acts-list" style="margin-top:8px">
+      <button class="act" data-act="find">${ico("search")}<span>Search in this chat</span></button>
+      <button class="act" data-act="media">${ico("img")}<span>Photos, voice messages and links</span></button>
       <button class="act" data-act="verify">${ico("shield")}<span>Verify security code<small>${isVerified(peer) ? "Verified" : "Not verified yet"}</small></span></button>
       <button class="act" data-act="ttl">${ico("timer")}<span>Disappearing messages<small>${esc(ttlName(c?.ttl || 0))}</small></span></button>
       ${hidden ? `<button class="act" data-act="unhide">${ico("eye")}<span>Unhide chat</span></button>` : `<button class="act" data-act="hide">${ico("eyeoff")}<span>Hide chat<small>Protect it with your secret PIN</small></span></button>`}
       <button class="act red" data-act="block">${ico("x")}<span>Block</span></button>
     </div>`, {
+    find: () => { closeSheet(); openFind(); },
+    media: () => { closeSheet(); mediaPage(peer); },
     verify: () => verifySheet(peer),
     ttl: () => ttlSheet(peer),
     hide: () => { closeSheet(); hideChat(peer); },
@@ -1343,14 +1453,31 @@ function msgMenu(el) {
   const mine = from === S.me, text = bodyText(it.body), plain = !["img", "voice"].includes(it.body?.t);
   const ps = S.chats.get(peer)?.peerState;
   const status = mine ? (S.pending.get(id) === "failed" ? "Not sent" : S.pending.get(id) ? "Sending" : ps && S.settings.receipts !== false && ps.rd >= it.ts ? "Read" : ps && ps.dl >= it.ts ? "Delivered" : "Sent") : "Received";
-  openSheet(`<p class="muted small" style="margin-bottom:6px">${esc(status)} · ${esc(fmtDay(it.ts))}, ${esc(fmtTime(it.ts))}${it.body?.e ? ` · disappears after ${esc(ttlName(it.body.e))}` : ""}</p>
+  const live = !it.del && !it.bad, key = keyOf(it), my = S.chats.get(peer)?.mine?.[key];
+  const rx = e => `<button class="rx ${my === e ? "on" : ""}" type="button" data-act="rx" data-e="${e}" aria-label="React with ${e}">${e}</button>`;
+  openSheet(`${live ? `<div class="rxs" id="rxs">${K.EMOJI.map(rx).join("")}<button class="rx" type="button" data-act="more" aria-label="More emoji">${ico("plus")}</button></div>` : ""}
+    <p class="muted small" style="margin-bottom:6px">${esc(status)} · ${esc(fmtDay(it.ts))}, ${esc(fmtTime(it.ts))}${it.body?.e ? ` · disappears after ${esc(ttlName(it.body.e))}` : ""}</p>
     <div class="acts-list">
       ${!it.del && !it.bad ? `<button class="act" data-act="reply">${ico("reply")}<span>Reply</span></button>` : ""}
+      ${live && !S.pending.get(id) ? `<button class="act" data-act="fwd">${ico("fwd")}<span>Forward</span></button>` : ""}
       ${!it.del && !it.bad && plain ? `<button class="act" data-act="copy">${ico("copy")}<span>Copy text</span></button>` : ""}
+      ${K.canEdit(it, S.me) && !S.pending.get(id) ? `<button class="act" data-act="edit">${ico("edit")}<span>Edit</span></button>` : ""}
+      ${live && it.body?.t === "img" ? `<button class="act" data-act="save">${ico("down")}<span>Save to phone<small>Goes to your gallery, outside this app</small></span></button>` : ""}
+      ${live ? `<button class="act" data-act="star">${ico("star")}<span>${S.marks.star[key] ? "Remove star" : "Star"}</span></button>` : ""}
+      ${live ? `<button class="act" data-act="sel">${ico("sel")}<span>Select more</span></button>` : ""}
+      <button class="act red" data-act="delme">${ico("trash")}<span>Delete for me<small>Stays on ${esc(nameOf(peer))}'s phone</small></span></button>
       ${mine && !it.del ? `<button class="act red" data-act="del">${ico("trash")}<span>Delete for everyone</span></button>` : ""}
       ${mine && S.pending.get(id) === "failed" ? `<button class="act" data-act="retry">${ico("send")}<span>Try sending again</span></button>` : ""}
     </div>`, {
-    reply: () => { closeSheet(); S.reply = { id, from, x: text.replace(/\s+/g, " ").slice(0, 120) }; render(); $("draft").focus(); },
+    reply: () => { closeSheet(); replyTo(it); },
+    rx: b => { closeSheet(); react(peer, key, b.dataset.e); },
+    more: () => { $("rxs").classList.add("all"); $("rxs").innerHTML = [...K.EMOJI, ...K.MORE].map(rx).join(""); },
+    fwd: () => { closeSheet(); forwardPage(peer, [it]); },
+    edit: () => { closeSheet(); startEdit({ id, x: it.body.x || "" }); },
+    save: () => { closeSheet(); savePhoto(peer, it.body); },
+    star: () => { closeSheet(); mark("star", key, S.marks.star[key] ? null : { p: peer, t: it.ts }); },
+    sel: () => { closeSheet(); S.reply = null; stopEdit(); S.sel = new Set([key]); render(); },
+    delme: () => { closeSheet(); mark("gone", key, Date.now()); },
     copy: () => { copyText(text, "Copied"); closeSheet(); },
     del: () => { closeSheet(); unsend(peer, id); },
     retry: () => { closeSheet(); retry(peer, id); },
@@ -1459,6 +1586,7 @@ function blockSheet(peer) {
       S.contacts.blocked[peer] = Date.now(); delete S.contacts.c[peer];
       try { await saveContacts(); } catch { return toast("Couldn't block right now. Try again."); }
       S.db.doc(`knock/${S.me}/from/${peer}`).delete().catch(() => {});
+      for (const w of laterList(true)) if (w.to === peer) S.B.later.take(w.id).catch(() => {});
       if (isHid(peer)) { const r = new Set(S.hidden), d = new Set(S.dhidden); r.delete(peer); d.delete(peer); storeHidden(r, d).catch(() => {}); }
       if (S.open === peer) closeChat();
       syncPeers(); toast(`${nameOf(peer)} is blocked`);
@@ -1559,6 +1687,7 @@ function openVault(mode) {
 }
 function lockVault(quiet, keepSecure) {
   const wasOpen = S.vaultOpen;
+  if (S.pageVault && !$("page").hidden) closePage();
   if (S.sheetVault && !$("sheet").hidden) closeSheet(); // menus opened inside hidden chats go with them
   S.vaultOpen = null; S.inVault = false; $("vault").hidden = true; $("vault-list").innerHTML = ""; $("vault-list")._h = "";
   if (!keepSecure) applySecure(); // when minimizing, screenshot blocking stays on until Veil is back
@@ -1825,12 +1954,16 @@ function settingsSheet() {
   openSheet(`<div class="who-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span>${PROF ? "" : `<span class="muted small">${esc(S.account?.email || "")}</span>`}<span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
     <div class="set-group">
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
-      ${tog(s.online !== false, "online", "Online status & typing", "Let people see when you're here")}
+      ${tog(s.online !== false, "online", "Online status & last seen", "Let people see when you're here, typing, and when you were last here. If off, you won't see theirs")}
       ${tog(s.secure !== false, "secure", "Block screenshots", "Hidden chats only. Normal chats and Sudoku can always be screenshotted")}
       ${tog(s.smaller !== false, "smaller", "Send smaller copies", "Photos are resized to 1920 px and cleaned of location data before sending. Turn off to send full size")}
       ${PROF ? "" : tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
     ${notifyRows}
+    <div class="set-group">
+      ${row("starred", "star", "Starred messages", "")}
+      ${row("scheduled", "clock", "Scheduled messages", "Press and hold Send to schedule one")}
+    </div>
     <div class="set-group">
       ${row("invcode", "user", "My invite code", "Friends can add you with it, no email needed")}
       ${SD && D.hasCode() ? row("profile", "compose", "Create another profile", "Its own name, contacts and chats, behind its own code") : ""}
@@ -1877,6 +2010,8 @@ function settingsSheet() {
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
     code: () => { closeSheet(); showSetCode("change"); },
     invcode: () => { closeSheet(); invitePage(); },
+    starred: () => { closeSheet(); starredPage(); },
+    scheduled: () => { closeSheet(); scheduledPage(); },
     profile: () => { closeSheet(); profilePage(); },
     delprofile: deleteProfileSheet,
     vault: () => { closeSheet(); vaultSettings(); },
@@ -1907,7 +2042,7 @@ function nameSheet() {
 function signOutSheet() {
   openSheet(`<h2>Sign out of Veil?</h2><p class="muted">Your keys are removed from this phone. To sign back in you'll need your email, password and recovery passcode.</p>
     <div class="stack"><button class="btn danger" data-act="go">Sign out</button><button class="btn ghost" data-act="close">Cancel</button></div>`, {
-    go: async () => { await S.B.presence.set({ on: false, ty: null }); await idb.del("id:" + S.me); await S.B.auth.signOut(); location.reload(); },
+    go: async () => { await goOffline(); await idb.del("id:" + S.me); await S.B.auth.signOut(); location.reload(); },
   });
 }
 function confirmResetLive() {
@@ -2044,6 +2179,395 @@ $("sc-cancel").onclick = () => { $("setcode").hidden = true; };
 // The loading screen names the messenger, so it starts hidden and only shows when there is no cover.
 if (coverOn() && GO === null) { S.front = true; document.body.classList.add("covered"); SD.show(); } else $("boot").hidden = false;
 
+// ---------------- private marks ----------------
+// Pins, mutes, archive, stars and "delete for me" are only for this person. They are saved encrypted.
+const FOREVER = 9e15;
+let marksGen = 0, marksBusy = false;
+async function saveMarks() {
+  const my = ++marksGen; marksBusy = true; render();
+  try {
+    const set = await V.sealSet(S.keys.acctKey, [JSON.stringify(S.marks)]);
+    if (my === marksGen) await save(P.marks(), () => ({ v: 1, set }));
+  } catch {} // save() has already told the person
+  finally { if (my === marksGen) marksBusy = false; }
+}
+function mark(kind, id, v) {
+  if (!S.marksReady) { toast("Still loading. Try again in a moment."); return false; }
+  if (v === null) delete S.marks[kind][id]; else S.marks[kind][id] = v;
+  saveMarks(); return true;
+}
+const muteText = peer => { const t = S.marks.mute[peer] || 0; return t >= FOREVER ? "Always" : `Until ${L.whenText(t).replace(/^To/, "to")}`; };
+function muteSheet(peer, done = null) {
+  openSheet(`<h2>Mute ${esc(nameOf(peer))}</h2><p class="muted">No alerts from this chat. Messages still arrive, and they aren't told.</p>
+    <div class="acts-list" style="margin-top:10px">${[[288e5, "8 hours"], [6048e5, "1 week"], [FOREVER, "Always"]].map(([v, n]) => `<button class="opt" data-act="pick" data-v="${v}"><span>${n}</span></button>`).join("")}</div>`, {
+    pick: el => { const v = Number(el.dataset.v); closeSheet(); mark("mute", peer, v === FOREVER ? v : Date.now() + v); done?.(); },
+  });
+}
+function clearSheet(peer, done = null) {
+  openSheet(`<h2>Clear this chat?</h2><p class="muted">Every message with ${esc(nameOf(peer))} so far disappears for you, starred ones too. ${esc(nameOf(peer))} keeps their copy.</p>
+    <div class="stack"><button class="btn danger" data-act="go">Clear chat</button><button class="btn ghost" data-act="close">Cancel</button></div>`, {
+    go: () => {
+      closeSheet(); if (!S.marksReady) return toast("Still loading. Try again in a moment.");
+      const last = S.chats.get(peer)?.items.at(-1)?.ts || 0, m = S.marks;
+      m.clear[peer] = Math.max(Date.now(), last);
+      for (const k in m.star) if (m.star[k].p === peer) delete m.star[k];
+      for (const it of S.chats.get(peer)?.items || []) delete m.gone[keyOf(it)]; // already covered by the clear
+      saveMarks(); toast("Chat cleared"); done?.();
+    },
+  });
+}
+
+// ---------------- reactions ----------------
+// One small encrypted note per chat holds all of this person's reactions, so they aren't messages.
+async function openReac(p, from, tag, d) {
+  const key = `r|${tag}|${d.iv}`;
+  if (!S.dec.has(key)) {
+    let map = {};
+    try { const b = await V.openMsg(p.key, { from, tag, id: "re", ts: d.ts }, d); if (b?.re && typeof b.re === "object") map = b.re; } catch {}
+    S.dec.set(key, map);
+  }
+  return S.dec.get(key);
+}
+async function react(peer, key, e) {
+  const p = S.pairs.get(peer), c = S.chats.get(peer); if (!p || !c) return;
+  const have = new Set(c.items.filter(it => !it.del).map(keyOf)), map = {};
+  for (const [k, v] of Object.entries(c.mine || {})) if (have.has(k)) map[k] = v;
+  if (map[key] === e) delete map[key]; else map[key] = e;
+  const ts = Math.max(Date.now(), (S.myReac.get(peer)?.ts || 0) + 1, (S.myDocs.get(`${p.out}_r`)?.ts || 0) + 1);
+  S.myReac.set(peer, { ts, map }); rebuildSoon(peer);
+  const doc = { tag: p.out, k: "r", ts, ...(await V.sealMsg(p.key, { from: S.me, tag: p.out, id: "re", ts }, { re: map })) };
+  if (S.myReac.get(peer)?.ts !== ts) return; // a newer choice is on its way
+  save(P.doc(S.me, `${p.out}_r`), () => doc).catch(() => {});
+}
+
+// ---------------- edit, reply, jump ----------------
+function replyTo(it) { stopEdit(); S.reply = { id: it.id, from: it.from, x: bodyText(it.body).replace(/\s+/g, " ").slice(0, 120) }; render(); $("draft").focus(); }
+function startEdit(o) {
+  stopEdit(); S.reply = null; S.edit = { ...o, draft: $("draft").value };
+  $("draft").value = o.x; autosize(); updateSend(); render(); $("draft").focus();
+}
+function stopEdit() { if (!S.edit) return; $("draft").value = S.edit.draft; S.edit = null; autosize(); updateSend(); }
+async function finishEdit(peer, x) {
+  const e = S.edit, same = x === e.x.trim(); stopEdit(); render();
+  if (same) return;
+  if (e.later) return changeLater(e.later, { x: x.slice(0, 4000) });
+  const it = S.chats.get(peer)?.items.find(i => i.id === e.id && i.from === S.me);
+  if (!it || !K.canEdit(it, S.me)) return toast("It's too late to edit that message.");
+  editMsg(peer, it, x.slice(0, 4000));
+}
+// The new text takes the old one's place under the same id and time, so there is only ever one message.
+async function editMsg(peer, it, x) {
+  const p = S.pairs.get(peer); if (!p) return;
+  const body = { ...it.body, x, ed: 1 };
+  const rec = { id: it.id, ts: it.ts, ...(await V.sealMsg(p.key, { from: S.me, tag: p.out, id: it.id, ts: it.ts }, body)) };
+  const put = d => { const i = d.tag === p.out && d.k === "m" ? d.m.findIndex(m => m.id === it.id && !m.del) : -1; if (i >= 0) d.m[i] = rec; return i >= 0; };
+  S.dec.set(ck(p.out, rec), body);
+  for (const [bid, d] of S.local) if (put(d)) { S.pending.set(it.id, "sending"); rebuildSoon(peer); await flushBucket(bid, [it.id]); return rebuildSoon(peer); }
+  for (const [bid, d0] of S.myDocs) {
+    if (d0.dev === S.device) continue;
+    const d = JSON.parse(JSON.stringify(d0));
+    if (put(d)) { S.myDocs.set(bid, d); rebuildSoon(peer); return save(P.doc(S.me, bid), () => d).catch(() => {}); }
+  }
+}
+function jumpTo(key) {
+  const el = [...$("msgs").querySelectorAll(".b")].find(b => b.dataset.key === key);
+  if (!el) return toast("That message isn't here any more.");
+  el.scrollIntoView({ block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  drawToLast();
+}
+function openAt(peer, key) {
+  if (!S.pairs.has(peer) || !canSee(peer)) return;
+  closePage(); openChat(peer);
+  jumpTo(key); setTimeout(() => { if (S.open === peer) jumpTo(key); }, 250); // photos above may still be settling
+}
+// A hidden chat may only show up in lists while its own hidden space is open.
+const canSee = peer => { const sp = spaceOf(peer); return S.vaultOpen ? sp === S.vaultOpen : !sp; };
+
+{ // Swipe a message to the right to reply.
+  let el = null, sx = 0, sy = 0, dx = 0, on = false;
+  const box = $("msgs"), stop = () => { if (el) { el.style.transform = ""; el.classList.remove("swipe"); } el = null; on = false; dx = 0; };
+  box.addEventListener("pointerdown", e => { stop(); const b = e.target.closest(".b"); if (!b || !b.dataset.mid || b.classList.contains("del") || S.sel || S.find) return; el = b; sx = e.clientX; sy = e.clientY; });
+  box.addEventListener("pointermove", e => {
+    if (!el) return; dx = e.clientX - sx; const dy = Math.abs(e.clientY - sy);
+    if (!on) { if (dy > 12 && dy > Math.abs(dx)) return stop(); if (dx < 14) return; on = true; el.classList.add("swipe"); }
+    if (!el.isConnected) { const k = el.dataset.key; el = [...box.querySelectorAll(".b")].find(b => b.dataset.key === k); if (!el) return stop(); el.classList.add("swipe"); } // the chat was redrawn meanwhile
+    el.style.transform = `translateX(${Math.max(0, Math.min(76, dx * 0.7))}px)`;
+  });
+  box.addEventListener("pointerup", () => {
+    const go = on && dx > 70 ? el.dataset.key : null; stop(); if (!go) return;
+    const it = S.chats.get(S.open)?.items.find(i => keyOf(i) === go); if (it && !it.del && !it.bad) { navigator.vibrate?.(12); replyTo(it); }
+  });
+  box.addEventListener("pointercancel", stop);
+}
+
+// ---------------- search ----------------
+function markText(x, q) {
+  const low = x.toLowerCase(); let out = "", i = 0;
+  for (;;) { const j = low.indexOf(q, i); if (j < 0) break; out += esc(x.slice(i, j)) + `<mark>${esc(x.slice(j, j + q.length))}</mark>`; i = j + q.length; }
+  return out + esc(x.slice(i));
+}
+const isText = it => !it.del && !it.bad && it.body?.t === "text";
+function searchAll(q) {
+  const out = [];
+  for (const [peer, c] of S.chats) if (S.pairs.has(peer) && !isHid(peer)) for (const it of visibleItems(c)) if (isText(it) && String(it.body.x).toLowerCase().includes(q)) out.push({ peer, it, q });
+  return out.sort((a, b) => b.it.ts - a.it.ts).slice(0, 40);
+}
+function hitHtml({ peer, it, q }) {
+  const x = bodyText(it.body).replace(/\s+/g, " "), at = q ? Math.max(0, x.toLowerCase().indexOf(q) - 30) : 0;
+  return `<button class="hit" type="button" data-peer="${esc(peer)}" data-key="${esc(keyOf(it))}"><img class="av sm" src="${esc(avOf(peer))}" alt=""><span><span class="ht"><b>${it.from === S.me ? "You to " : ""}${esc(nameOf(peer))}</b><small>${esc(fmtList(it.ts))}</small></span><span class="hx">${at ? "…" : ""}${markText(x.slice(at, at + 140), q || "\0")}</span></span></button>`;
+}
+$("list").addEventListener("click", e => {
+  const h = e.target.closest(".hit"); if (h) return openAt(h.dataset.peer, h.dataset.key);
+  if (e.target.closest('[data-act="arch"]')) { S.inArch = !S.inArch; render(); }
+});
+const findHits = items => (S.find.q ? items.filter(it => isText(it) && String(it.body.x).toLowerCase().includes(S.find.q)).map(keyOf) : []);
+function openFind() { stopEdit(); S.reply = null; S.find = { q: "", hits: [], i: 0 }; $("find-q").value = ""; draw(); $("find-q").focus(); }
+function closeFind() { S.find = null; S.forceBottom = true; draw(); $("msgs").scrollTop = $("msgs").scrollHeight; }
+const showHit = () => { const h = $("msgs").querySelector(".hit-now"); if (h) h.scrollIntoView({ block: "center" }); };
+$("find-q").addEventListener("input", e => {
+  S.find.q = e.target.value.trim().toLowerCase();
+  S.find.hits = findHits(visibleItems(S.chats.get(S.open))); S.find.i = Math.max(0, S.find.hits.length - 1); // newest first
+  draw(); showHit();
+});
+const moveHit = d => { const n = S.find.hits.length; if (!n) return; S.find.i = (S.find.i + d + n) % n; draw(); showHit(); };
+$("find-up").onclick = () => moveHit(-1); $("find-down").onclick = () => moveHit(1); $("find-x").onclick = closeFind;
+
+// ---------------- select several ----------------
+$("sel-x").onclick = () => { S.sel = null; render(); };
+$("selbar").addEventListener("click", e => {
+  const b = e.target.closest("[data-act]"); if (!b || !S.sel) return;
+  const peer = S.open, its = visibleItems(S.chats.get(peer)).filter(it => S.sel.has(keyOf(it)) && !it.del && !it.bad), a = b.dataset.act;
+  if (!its.length) return;
+  const done = () => { S.sel = null; render(); };
+  if (a === "fwd") { done(); return forwardPage(peer, its); }
+  if (a === "copy") { const t = its.filter(isText).map(it => it.body.x).join("\n"); if (!t) return toast("Only text can be copied."); copyText(t, "Copied"); return done(); }
+  if (a === "star") {
+    if (!S.marksReady) return toast("Still loading. Try again in a moment.");
+    const all = its.every(it => S.marks.star[keyOf(it)]);
+    for (const it of its) if (all) delete S.marks.star[keyOf(it)]; else S.marks.star[keyOf(it)] = { p: peer, t: it.ts };
+    saveMarks(); return done();
+  }
+  if (a === "del") {
+    const mine = its.every(it => it.from === S.me), n = its.length;
+    openSheet(`<h2>Delete ${n} message${n === 1 ? "" : "s"}?</h2><div class="stack"><button class="btn danger" data-act="me">Delete for me</button>${mine ? `<button class="btn danger" data-act="all">Delete for everyone</button>` : ""}<button class="btn ghost" data-act="close">Cancel</button></div>`, {
+      me: () => { closeSheet(); if (!S.marksReady) return toast("Still loading. Try again in a moment."); for (const it of its) S.marks.gone[keyOf(it)] = Date.now(); saveMarks(); done(); },
+      all: async () => { closeSheet(); done(); for (const it of its) await unsend(peer, it.id); },
+    });
+  }
+});
+
+// ---------------- forward ----------------
+function forwardPage(from, items) {
+  const picked = new Set(), space = S.vaultOpen;
+  const ids = [...S.pairs.keys()].filter(canSee).concat(space ? [...S.pairs.keys()].filter(id => !isHid(id)) : []);
+  const last = id => S.chats.get(id)?.items.at(-1)?.ts || 0; ids.sort((a, b) => last(b) - last(a));
+  const what = items.length > 1 ? `${items.length} messages` : bodyText(items[0].body).replace(/\s+/g, " ").slice(0, 80);
+  const rows = q => ids.filter(id => !q || nameOf(id).toLowerCase().includes(q)).map(id => `<button class="pick ${picked.has(id) ? "on" : ""}" type="button" role="checkbox" aria-checked="${picked.has(id)}" data-act="pick" data-id="${esc(id)}"><img class="av" src="${esc(avOf(id))}" alt=""><span>${esc(nameOf(id))}</span><i class="ck">${picked.has(id) ? ico("check") : ""}</i></button>`).join("") || `<p class="muted" style="padding:20px 6px">${q ? "No one by that name." : "No one to forward to yet."}</p>`;
+  const names = () => { const n = [...picked].map(nameOf); return n.length < 3 ? n.join(" and ") : `${n.length} chats`; };
+  const p = openPage(`<div class="ptop">${pageBack}<h1>Forward to</h1></div>
+    <label class="search"><svg class="i"><use href="#i-search"/></svg><input id="fw-q" type="search" placeholder="Search" aria-label="Search people" autocomplete="off"></label>
+    <div class="picks" id="fw-list">${rows("")}</div>
+    <div class="pfoot"><p><b>${esc(what)}</b><small>Shows as Forwarded in the chat</small></p><button class="btn pri" type="button" data-act="send" disabled>Choose a chat</button></div>`, {
+    pick: b => {
+      const id = b.dataset.id; if (!picked.delete(id)) { if (picked.size >= 10) return toast("You can forward to 10 chats at a time."); picked.add(id); }
+      $("fw-list").innerHTML = rows($("fw-q").value.trim().toLowerCase());
+      const s = p.querySelector('[data-act="send"]'); s.disabled = !picked.size; s.textContent = picked.size ? `Send to ${names()}` : "Choose a chat";
+    },
+    send: () => { const to = [...picked], n = names(); closePage(); busySend(() => forwardAll(from, items, to, n)); },
+  });
+  p.classList.add("tall");
+  $("fw-q").oninput = e => { $("fw-list").innerHTML = rows(e.target.value.trim().toLowerCase()); };
+}
+async function forwardAll(from, items, to, names) {
+  const src = S.pairs.get(from), say = m => { if (S.front) S.lateToast = m; else toast(m); }; let failed = 0;
+  if (items.some(it => it.body.f)) toast("Forwarding…");
+  for (const it of items) {
+    let bytes = null;
+    // Each chat has its own key, so a photo or voice message is locked again for every person.
+    if (it.body.f) { try { bytes = await V.openBlob(src.key, it.body.f, await S.B.files.get(it.body.f)); } catch { failed++; continue; } }
+    for (const peer of to) {
+      const p = S.pairs.get(peer); if (!p) { failed++; continue; }
+      try {
+        let fid = null;
+        if (bytes) { fid = rid(); await S.B.files.put(fid, await V.sealBlob(p.key, fid, bytes)); }
+        await send(peer, withTimer(peer, K.forwardBody(it.body, fid)));
+      } catch { failed++; }
+    }
+  }
+  say(failed ? "Some messages couldn't be forwarded. Check your connection and try again." : `Forwarded to ${names}`);
+}
+
+// ---------------- save a photo to the phone ----------------
+async function savePhoto(peer, body) {
+  const p = S.pairs.get(peer); let id = "";
+  try {
+    const bytes = await V.openBlob(p.key, body.f, await S.B.files.get(body.f));
+    const name = `IMG_${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.${{ "image/png": "png", "image/webp": "webp", "image/gif": "gif" }[body.m] || "jpg"}`;
+    id = native("saveOpen", name, body.m);
+    if (!id) return toast("Saving needs Android 10 or newer.");
+    for (let i = 0; i < bytes.length; i += 98304) if (native("saveChunk", id, V.b64e(bytes.subarray(i, i + 98304))) === false) throw new Error("write");
+    if (native("saveClose", id, true) === false) throw new Error("close");
+    toast("Saved to your gallery");
+  } catch (e) { console.warn("save", e); if (id) native("saveClose", id, false); toast("Couldn't save that photo. Try again."); }
+}
+
+// ---------------- pages: starred, contact, shared ----------------
+function starredPage(peer = null, up = null) {
+  const list = Object.entries(S.marks.star).filter(([, s]) => (peer ? s.p === peer : true) && canSee(s.p)).map(([key, s]) => ({ peer: s.p, it: visibleItems(S.chats.get(s.p)).find(i => keyOf(i) === key && !i.del && !i.bad) })).filter(x => x.it).sort((a, b) => b.it.ts - a.it.ts);
+  openPage(`<div class="ptop">${pageBack}<h1>Starred</h1></div>
+    ${list.length ? `<div class="hits">${list.map(hitHtml).join("")}</div>` : `<div class="empty"><p>Nothing starred yet. Press and hold a message, then tap Star, to find it here later.</p></div>`}`);
+  pageUp = up;
+}
+$("page").addEventListener("click", e => {
+  const h = e.target.closest(".hit"); if (h?.dataset.key) return openAt(h.dataset.peer, h.dataset.key);
+  if (h?.dataset.later) return laterMenu(h.dataset.later);
+  const ph = e.target.closest(".ph"); if (ph) return loadPhoto(ph);
+  const img = e.target.closest(".ph-img"); if (img) return openViewer(img);
+  const v = e.target.closest(".vp"); if (v) playVoice(v);
+});
+const LINK = /https:\/\/[^\s<]+[^\s<.,;:!?)'"&]/g;
+function shared(peer) {
+  const its = visibleItems(S.chats.get(peer)).filter(it => !it.del && !it.bad).reverse();
+  return { photos: its.filter(it => it.body?.t === "img"), voice: its.filter(it => it.body?.t === "voice"), links: its.filter(isText).flatMap(it => (String(it.body.x).match(LINK) || []).map(u => ({ it, u }))) };
+}
+const thumb = (peer, b) => (photoUrls.has(b.f) ? `<img class="ph-img" alt="Photo" data-id="${esc(b.f)}" src="${photoUrls.get(b.f)}">` : `<button class="ph" type="button" aria-label="Photo" data-peer="${esc(peer)}" data-photo="${esc(b.f)}" data-mime="${esc(b.m)}"></button>`);
+const watchThumbs = () => { for (const b of $("page").querySelectorAll(".ph")) photoWatch.observe(b); };
+function contactPage(peer) {
+  const sh = shared(peer), n = sh.photos.length + sh.voice.length + sh.links.length, muted = K.isMuted(S.marks, peer), c = S.chats.get(peer), again = () => { if (S.pairs.has(peer) && S.open === peer) contactPage(peer); };
+  const row = (act, icon, t, v, red) => `<button class="set-row ${red ? "red" : ""}" type="button" data-act="${act}">${ico(icon)}<span>${t}</span><small>${v}</small></button>`;
+  openPage(`<div class="ptop">${pageBack}</div>
+    <div class="ct"><img class="av xl" src="${esc(avOf(peer))}" alt=""><h1 class="ct-name">${esc(nameOf(peer))}</h1><p class="muted">${esc(S.online.has(peer) ? "Online" : lastSeen(peer) || S.contacts.c[peer]?.e || "End-to-end encrypted")}</p></div>
+    <div class="quick"><button type="button" data-act="find">${ico("search")}Search</button><button type="button" data-act="mute">${ico("mute")}${muted ? "Unmute" : "Mute"}</button><button type="button" data-act="starred">${ico("star")}Starred</button></div>
+    <div class="set-group"><button class="set-row" type="button" data-act="media">${ico("img")}<span>Photos, voice messages and links</span><small>${n || "None"}</small></button>
+      ${sh.photos.length ? `<div class="strip grid">${sh.photos.slice(0, 4).map(it => thumb(peer, it.body)).join("")}</div>` : ""}</div>
+    <div class="set-group">${row("ttl", "timer", "Disappearing messages", esc(ttlName(c?.ttl || 0)))}${row("verify", "shield", "Security code", isVerified(peer) ? "Verified" : "Not verified")}${row("clear", "broom", "Clear chat", "")}${row("block", "x", `Block ${esc(nameOf(peer))}`, "", true)}</div>`, {
+    find: () => { closePage(); openFind(); },
+    mute: () => { if (muted) { mark("mute", peer, null); again(); } else muteSheet(peer, again); },
+    starred: () => starredPage(peer, again),
+    media: () => mediaPage(peer, "photos", again),
+    ttl: () => { closePage(); ttlSheet(peer); }, verify: () => { closePage(); verifySheet(peer); },
+    clear: () => clearSheet(peer, closePage), block: () => { closePage(); blockSheet(peer); },
+  });
+  watchThumbs();
+}
+function mediaPage(peer, tab = "photos", up = null) {
+  const sh = shared(peer), months = new Map(), label = ts => new Date(ts).toLocaleDateString([], { month: "long", year: "numeric" });
+  for (const it of sh.photos) { const k = label(it.ts); months.set(k, [...(months.get(k) || []), it]); }
+  const none = t => `<div class="empty"><p>${t}</p></div>`;
+  const body = tab === "photos" ? [...months].map(([m, its]) => `<h2 class="hd">${esc(m)}</h2><div class="grid">${its.map(it => thumb(peer, it.body)).join("")}</div>`).join("") || none("Photos you share here will show up in this list.")
+    : tab === "voice" ? sh.voice.map(it => `<div class="lrow"><button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button><small>${it.from === S.me ? "You" : esc(nameOf(peer))}, ${esc(fmtList(it.ts))}</small></div>`).join("") || none("No voice messages yet.")
+    : sh.links.map(({ it, u }) => `<div class="lrow">${linkify(u)}<small>${it.from === S.me ? "You" : esc(nameOf(peer))}, ${esc(fmtList(it.ts))}</small></div>`).join("") || none("No links yet.");
+  openPage(`<div class="ptop">${pageBack}<h1>Shared</h1></div>
+    <div class="tabs" role="tablist">${[["photos", "Photos"], ["voice", "Voice"], ["links", "Links"]].map(([k, t]) => `<button role="tab" type="button" aria-selected="${k === tab}" data-act="tab" data-tab="${k}">${t}</button>`).join("")}</div>${body}`, {
+    tab: b => mediaPage(peer, b.dataset.tab, up),
+  });
+  pageUp = up; watchThumbs();
+}
+
+// ---------------- scheduled messages ----------------
+// The message is encrypted now and left with the server, which sends it at the chosen time even if this
+// phone is off. The server knows who it's for and when, never what it says.
+async function openLater() {
+  const next = new Map();
+  for (const d of S.laterRaw) {
+    const p = S.pairs.get(d.to), old = S.later.get(d.id);
+    if (old && old.iv === d.rec?.iv && !old.bad) { next.set(d.id, old); continue; }
+    let body = null; if (p && d.rec) try { body = await V.openMsg(p.key, { from: S.me, tag: d.tag, id: d.id, ts: d.at }, d.rec); } catch {}
+    next.set(d.id, { id: d.id, to: d.to, at: d.at, iv: d.rec?.iv, body: body || {}, bad: !body });
+  }
+  S.later = next; render(); if ($("page").querySelector("[data-later-page]")) scheduledPage();
+}
+const laterList = (all = false) => [...S.later.values()].filter(x => all || canSee(x.to) || x.to === S.open).sort((a, b) => a.at - b.at);
+const sealLater = async (p, id, at, body) => ({ at, tag: p.out, rec: { id, ts: at, ...(await V.sealMsg(p.key, { from: S.me, tag: p.out, id, ts: at }, body)) } });
+async function schedule(peer, body, at) {
+  const p = S.pairs.get(peer); if (!p) return false;
+  if (L.tooSoon(at)) { toast("Pick a time at least a minute from now."); return false; }
+  const id = rid();
+  ensureKnock(peer);
+  try { await S.B.later.put(id, { uid: S.me, to: peer, ...(await sealLater(p, id, at, body)) }); }
+  catch (e) { console.warn("schedule", e); toast("Couldn't schedule it. Check your connection and try again.", 4000); return false; }
+  return true;
+}
+const GONE = "That message has already been sent.";
+async function changeLater(id, { x, at }) {
+  const w = S.later.get(id), p = w && S.pairs.get(w.to); if (!w) return toast(GONE); if (!p || w.bad) return;
+  const when = at || w.at; if (L.tooSoon(when)) return toast(at ? "Pick a time at least a minute from now." : "It's about to be sent, so it can't be changed.");
+  try { if (!(await S.B.later.change(id, await sealLater(p, id, when, x === undefined ? w.body : { ...w.body, x })))) return toast(GONE); toast(at ? `Now set for ${L.whenText(at)}` : "Message changed"); }
+  catch { toast("Couldn't change it. Check your connection and try again."); }
+}
+function laterSheet(peer) {
+  const x = $("draft").value.trim(); if (!x || S.edit) return;
+  const body = { t: "text", x: x.slice(0, 4000) }, ttl = S.chats.get(peer)?.ttl;
+  if (S.reply) body.r = { id: S.reply.id, w: S.reply.from, x: S.reply.x.slice(0, 120) };
+  if (ttl) body.e = ttl;
+  let busy = false;
+  const go = async at => {
+    if (busy) return; busy = true;
+    if (await schedule(peer, body, at)) { if (S.open === peer) { $("draft").value = ""; S.reply = null; autosize(); updateSend(); } S.drafts.delete(peer); S.forceBottom = true; closeSheet(); closePage(); toast(`Scheduled for ${L.whenText(at)}`); render(); }
+    busy = false;
+  };
+  openSheet(`<h2>Send it later</h2><p class="later-x">${esc(x.slice(0, 160))}${x.length > 160 ? "…" : ""}</p>
+    <div class="acts-list">${L.quickPicks().map(p => `<button class="act" data-act="at" data-t="${p.at}">${ico("clock")}<span>${p.label}</span><small>${esc(p.label === "Tonight" ? L.timeText(p.at) : L.whenText(p.at).replace(/^Tomorrow, /, ""))}</small></button>`).join("")}
+    <button class="act" data-act="cal">${ico("cal")}<span>Pick a date and time</span>${ico("chev")}</button></div>`, {
+    at: b => go(Number(b.dataset.t)), cal: () => { closeSheet(); pickTime(null, "Schedule for", go); },
+  });
+}
+function pickTime(start, verb, done) {
+  const now = Date.now(), d0 = new Date(start || L.quickPicks()[0].at);
+  const sel = { y: d0.getFullYear(), mo: d0.getMonth(), d: d0.getDate(), t: { h: d0.getHours(), m: Math.floor(d0.getMinutes() / 5) * 5 } }; let vy = sel.y, vm = sel.mo;
+  const at = () => new Date(sel.y, sel.mo, sel.d, sel.t.h, sel.t.m).getTime();
+  const two = n => String(n).padStart(2, "0"), h12 = h => h % 12 || 12;
+  const draw = () => {
+    const t0 = new Date(); t0.setHours(0, 0, 0, 0); const first = vy === t0.getFullYear() && vm === t0.getMonth(), far = new Date(vy, vm + 1, 1).getTime() > now + L.MAX_AHEAD;
+    const wheel = (part, name, f) => `<div class="wheel" role="group" aria-label="${name}"><button type="button" data-act="step" data-p="${part}" data-by="-1" aria-label="${name} earlier">${f(L.stepTime(sel.t, part, -1))}</button><b>${f(sel.t)}</b><button type="button" data-act="step" data-p="${part}" data-by="1" aria-label="${name} later">${f(L.stepTime(sel.t, part, 1))}</button></div>`;
+    const bad = L.tooSoon(at()) || at() > now + L.MAX_AHEAD;
+    const p = openPage(`<div class="ptop">${pageBack}<h1>Pick a date and time</h1></div>
+      <div class="cal"><div class="cal-h"><b>${esc(new Date(vy, vm, 1).toLocaleDateString([], { month: "long", year: "numeric" }))}</b><button class="ibtn" type="button" data-act="prev" aria-label="Previous month" ${first ? "disabled" : ""}>${ico("back")}</button><button class="ibtn" type="button" data-act="next" aria-label="Next month" ${far ? "disabled" : ""}>${ico("chev")}</button></div>
+        <div class="cal-g">${["M", "T", "W", "T", "F", "S", "S"].map(x => `<span>${x}</span>`).join("")}${L.monthGrid(vy, vm).map(d => { if (!d) return "<span></span>"; const t = new Date(vy, vm, d).getTime(), on = vy === sel.y && vm === sel.mo && d === sel.d; return `<button type="button" data-act="day" data-d="${d}" class="${on ? "on" : ""} ${t === t0.getTime() ? "today" : ""}" ${t < t0.getTime() || t > now + L.MAX_AHEAD ? "disabled" : ""} aria-pressed="${on}">${d}</button>`; }).join("")}</div></div>
+      <div class="time">${wheel("h", "Hour", t => h12(t.h))}<i>:</i>${wheel("m", "Minutes", t => two(t.m))}<div class="ampm">${["AM", "PM"].map((x, i) => `<button type="button" data-act="half" data-h="${i}" aria-pressed="${(sel.t.h >= 12) === !!i}">${x}</button>`).join("")}</div></div>
+      <p class="muted small">Uses this phone's time. It's sent within about a minute of the time you pick.</p>
+      <button class="btn ink" type="button" data-act="ok" ${bad ? "disabled" : ""}>${bad ? "That time has passed" : `${verb} ${esc(L.whenText(at()))}`}</button>`, {
+      prev: () => { vm--; if (vm < 0) { vm = 11; vy--; } draw(); }, next: () => { vm++; if (vm > 11) { vm = 0; vy++; } draw(); },
+      day: b => { sel.y = vy; sel.mo = vm; sel.d = Number(b.dataset.d); draw(); },
+      step: b => { sel.t = L.stepTime(sel.t, b.dataset.p, Number(b.dataset.by)); draw(); },
+      half: b => { sel.t = { h: (sel.t.h % 12) + (Number(b.dataset.h) ? 12 : 0), m: sel.t.m }; draw(); },
+      ok: b => { b.disabled = true; Promise.resolve(done(at())).then(() => { if (p.contains(b)) b.disabled = false; }); },
+    });
+  };
+  draw();
+}
+function laterMenu(id) {
+  const w = S.later.get(id); if (!w) return toast(GONE);
+  const again = () => { if ($("page").querySelector("[data-later-page]")) scheduledPage(); };
+  openSheet(`<h2>Sends ${esc(L.whenText(w.at).replace(/^To/, "to"))}</h2><p class="muted">${w.bad ? `This can't be opened any more, because a security code changed. Delete it and write it again.` : `${esc(nameOf(w.to))} won't know it was scheduled.`}</p>
+    <div class="acts-list" style="margin-top:8px">${w.bad ? "" : `<button class="act" data-act="now">${ico("send")}<span>Send now</span></button>
+      <button class="act" data-act="time">${ico("clock")}<span>Change the time</span></button>
+      <button class="act" data-act="edit">${ico("edit")}<span>Edit message</span></button>`}
+      <button class="act red" data-act="del">${ico("trash")}<span>Delete<small>It won't be sent</small></span></button></div>`, {
+    now: async () => {
+      closeSheet();
+      try { if (!(await S.B.later.take(id))) return toast(GONE); } catch { return toast("Couldn't send it. Check your connection and try again."); }
+      S.forceBottom = true; send(w.to, w.body);
+    },
+    time: () => { closeSheet(); pickTime(w.at, "Change to", async at => { if (L.tooSoon(at)) return toast("Pick a time at least a minute from now."); await changeLater(id, { at }); closePage(); }); },
+    edit: () => { closeSheet(); closePage(); if (S.open !== w.to) openChat(w.to); startEdit({ later: id, x: w.body.x || "" }); },
+    del: async () => { closeSheet(); try { toast((await S.B.later.take(id)) ? "Deleted. It won't be sent." : GONE); } catch { toast("Couldn't delete it. Check your connection and try again."); } again(); },
+  });
+}
+function scheduledPage() {
+  const days = new Map(); for (const w of laterList()) { const k = L.dayText(w.at); days.set(k, [...(days.get(k) || []), w]); }
+  openPage(`<div class="ptop" data-later-page>${pageBack}<h1>Scheduled</h1></div>
+    ${[...days].map(([d, ws]) => `<h2 class="hd">${esc(d)}</h2><div class="hits">${ws.map(w => `<button class="hit" type="button" data-later="${esc(w.id)}"><img class="av sm" src="${esc(avOf(w.to))}" alt=""><span><span class="ht"><b>${esc(nameOf(w.to))}</b><small>${esc(L.timeText(w.at))}</small></span><span class="hx">${w.bad ? "Can't be opened any more" : esc(bodyText(w.body))}</span></span></button>`).join("")}</div>`).join("") || `<div class="empty"><p>Nothing waiting. Type a message, then press and hold Send to choose when it goes.</p></div>`}
+    ${days.size ? `<p class="muted small" style="text-align:center">These send on time even if your phone is off.</p>` : ""}`);
+}
+{ // Press and hold Send to schedule.
+  const b = $("send"); let t = 0, held = false;
+  b.addEventListener("pointerdown", () => { held = false; clearTimeout(t); if (S.edit) return; t = setTimeout(() => { held = true; navigator.vibrate?.(12); if (S.open) laterSheet(S.open); }, 500); });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => clearTimeout(t));
+  b.addEventListener("click", e => { if (held) { held = false; e.preventDefault(); } });
+  b.addEventListener("contextmenu", e => e.preventDefault());
+}
+
 // ---------------- profiles ----------------
 // Every extra profile is an account of its own, with its own keys, contacts and chats. The app makes up its
 // sign-in and passcode. They stay on this phone, and in an encrypted copy that only the profile
@@ -2055,20 +2579,25 @@ async function busySend(fn) { sending++; try { return await fn(); } finally { se
 
 async function switchTo(id) {
   for (let i = 0; i < 40 && sending; i++) await sleep(250); // let a photo finish first
-  if (S.entered) S.B.presence.set({ on: false, ty: null });
+  if (S.entered) goOffline();
   await sleep(60);
   D.setLast(id); D.setGo(id); location.reload();
 }
 
 function openPage(html, acts = {}) {
-  const p = $("page"); p.innerHTML = `<div class="col">${html}</div>`; p._acts = acts; p.hidden = false; p.scrollTop = 0;
+  const p = $("page"); p.innerHTML = `<div class="col">${html}</div>`; p._acts = acts;
+  // Pages opened inside hidden chats look the same and close when they lock.
+  S.pageVault = !!S.vaultOpen; p.classList.toggle("vault-mode", S.pageVault); p.classList.remove("tall");
+  p.hidden = false; p.scrollTop = 0;
   setTimeout(() => p.querySelector("[autofocus]")?.focus(), 60);
   return p;
 }
-function closePage() { $("page").hidden = true; $("page").innerHTML = ""; $("page")._acts = {}; }
+let pageUp = null; // where Back goes from a page opened on top of another
+function pageGoBack() { const f = pageUp; pageUp = null; f ? f() : closePage(); }
+function closePage() { pageUp = null; $("page").hidden = true; $("page").innerHTML = ""; $("page")._acts = {}; }
 $("page").addEventListener("click", e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
-  if (b.dataset.act === "back") return closePage();
+  if (b.dataset.act === "back") return pageGoBack();
   $("page")._acts?.[b.dataset.act]?.(b);
 });
 const pageBack = `<button class="ibtn back" type="button" data-act="back" aria-label="Back">${ico("back")}</button>`;
@@ -2182,10 +2711,11 @@ function deleteProfileSheet() {
         const inv = await db.doc(P.invite()).get();
         const box = await db.collection(P.box(me)).get();
         S.leaving = true;
+        for (const w of S.laterRaw) await S.B.later.take(w.id);
         if (inv.exists && inv.data().code) await S.B.invites.remove(inv.data().code).catch(() => {});
         for (const peer of Object.keys(S.contacts.c)) await db.doc(P.knockTo(peer)).delete().catch(() => {});
         for (const d of box.docs) await db.doc(P.doc(me, d.id)).delete();
-        for (const p of [P.push(), P.contacts(), P.settings(), P.vault(), P.guard(), P.reads(), P.invite(), P.more(), P.identity(), P.profile(me), `people/${me}`, `presence/${me}`]) await db.doc(p).delete();
+        for (const p of [P.push(), P.contacts(), P.settings(), P.vault(), P.guard(), P.reads(), P.invite(), P.more(), P.identity(), P.profile(me), P.marks(), `people/${me}`, `presence/${me}`]) await db.doc(p).delete();
         await S.B.auth.remove(c.email, c.pass);
       } catch (e) {
         console.error(e); S.leaving = false; b.disabled = false; b.textContent = "Delete this profile";

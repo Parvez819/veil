@@ -59,6 +59,24 @@ service cloud.firestore {
       allow write: if isMe(uid);
     }
 
+    // Scheduled messages, already encrypted for the recipient. Only the writer can see, change or cancel
+    // them; the server moves each one to the writer's outbox when it's due.
+    match /later/{id} {
+      function valid() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['uid', 'to', 'tag', 'at', 'rec']) && d.uid == request.auth.uid
+          && d.to is string && d.to != d.uid && d.tag is string && d.tag.size() == 32
+          && d.at is int && d.at > request.time.toMillis() && d.at < request.time.toMillis() + 31622400000
+          && d.rec.keys().hasOnly(['id', 'ts', 'iv', 'ct']) && d.rec.id == id && d.rec.ts == d.at
+          && d.rec.iv is string && d.rec.ct is string && d.rec.ct.size() < 60000;
+      }
+      allow get: if signedIn() && (resource == null || resource.data.uid == request.auth.uid);
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+      allow create: if signedIn() && valid();
+      allow update: if signedIn() && resource.data.uid == request.auth.uid && valid();
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
     // "Someone started a chat with you" - readable only by the person being contacted.
     match /knock/{to}/from/{from} {
       allow read: if isMe(to);

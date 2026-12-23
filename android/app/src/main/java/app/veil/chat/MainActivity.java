@@ -17,6 +17,8 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.WindowManager;
+import android.content.ContentValues;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -36,6 +38,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 
 import org.json.JSONObject;
 
+import java.io.OutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -468,6 +471,73 @@ public class MainActivity extends Activity {
         public boolean setQuiet(String json, String me) {
             Notify.setQuiet(MainActivity.this, json, me);
             return true;
+        }
+
+        @JavascriptInterface
+        public boolean setMuted(String json, String me) {
+            Notify.setMuted(MainActivity.this, json, me);
+            return true;
+        }
+
+        private Uri saving;
+        private OutputStream savingTo;
+
+        /** Starts saving one photo to the gallery (Pictures/Sudoku). Gives "" if this phone can't. */
+        @JavascriptInterface
+        public synchronized String saveOpen(String name, String mime) {
+            if (Build.VERSION.SDK_INT < 29 || mime == null || !mime.matches("image/(jpeg|png|webp|gif)")) return "";
+            dropSave();
+            try {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, name.replaceAll("[^A-Za-z0-9._-]", "_"));
+                v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Sudoku");
+                v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                saving = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                savingTo = saving == null ? null : getContentResolver().openOutputStream(saving);
+                if (savingTo == null) { dropSave(); return ""; }
+                return saving.toString();
+            } catch (Exception e) {
+                dropSave();
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public synchronized boolean saveChunk(String id, String b64) {
+            if (saving == null || savingTo == null || !saving.toString().equals(id)) return false;
+            try {
+                savingTo.write(Base64.decode(b64, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP));
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public synchronized boolean saveClose(String id, boolean ok) {
+            if (saving == null || !saving.toString().equals(id)) return false;
+            if (!ok) { dropSave(); return true; }
+            try {
+                savingTo.close();
+                savingTo = null;
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContentResolver().update(saving, v, null, null);
+                saving = null;
+                return true;
+            } catch (Exception e) {
+                dropSave();
+                return false;
+            }
+        }
+
+        /** Throws away a half-written photo. */
+        private void dropSave() {
+            try { if (savingTo != null) savingTo.close(); } catch (Exception ignored) { }
+            try { if (saving != null) getContentResolver().delete(saving, null, null); } catch (Exception ignored) { }
+            savingTo = null;
+            saving = null;
         }
 
         @JavascriptInterface

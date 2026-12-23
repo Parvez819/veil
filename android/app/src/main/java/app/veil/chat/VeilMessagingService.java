@@ -22,6 +22,7 @@ public class VeilMessagingService extends FirebaseMessagingService {
         String to = d.get("to");
         if (MainActivity.foreground && Notify.isActive(this, to)) return; // the open app shows its own alert
         if (Notify.isQuiet(this, from, to)) return;       // hidden or blocked chat
+        if (Notify.isMuted(this, from, to)) return;       // muted or archived chat
         Notify.show(this, from, d.get("name"));
     }
 }

@@ -39,7 +39,7 @@ async function door(p, text, enter = false) {
 async function signUp(p, name, email, pass, passcode) {
   await p.waitForSelector("#welcome:not([hidden])"); await p.click("#go-create");
   await p.fill("#auth-name", name); await p.fill("#auth-email", email); await p.fill("#auth-pass", pass); await p.click("#auth-go");
-  await p.waitForSelector("#verify:not([hidden])"); await p.evaluate(e => window.__mockVerify(e), email); await p.click("#verify-done");
+  await p.waitForSelector("#verify:not([hidden])", { timeout: 25000 }).catch(async e => { console.log("sign-up stuck:", await p.evaluate(() => [...document.querySelectorAll("[id$=err], #auth-go")].map(x => x.id + ":" + x.textContent).join(" | "))); throw e; }); await p.evaluate(e => window.__mockVerify(e), email); await p.click("#verify-done");
   await p.waitForSelector("#create:not([hidden])"); await p.fill("#passcode-new", passcode); await p.fill("#passcode-confirm", passcode); await p.click("#create-go");
   await p.waitForSelector("#app:not([hidden])", { timeout: 30000 }).catch(async e => {
     console.log("stuck:", await p.evaluate(() => ({ covered: document.body.className, shown: [...document.querySelectorAll("body > *")].filter(e => !e.hidden && e.id).map(e => e.id), ns: globalThis.__veilNS, err: document.querySelector("#create-err")?.textContent })));

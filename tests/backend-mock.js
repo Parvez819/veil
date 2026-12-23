@@ -1,6 +1,7 @@
 // Local stand-in for backend-firebase.js, for browser tests only.
 // Tabs in one browser context share data via localStorage + BroadcastChannel and
 // enforce the same access rules as firestore.rules.
+import { delivery } from "../functions/deliver.js";
 export function createMockBackend(slot = "") {
   const UIDK = "mock:uid" + (slot ? ":" + slot : "");
   const LS = "mdb:";
@@ -51,6 +52,7 @@ export function createMockBackend(slot = "") {
     const s = seg(p); if (!me()) return false;
     if (s[0] === "data" && s[1] === "users") return s[2] === me();
     if (s[0] === "knock") return s[1] === me();
+    if (s[0] === "later") { const c = read(p); return !c || c.uid === me(); }
     return true;
   }
   function canWrite(p, v) {
@@ -59,6 +61,7 @@ export function createMockBackend(slot = "") {
     if (["profiles", "people", "presence"].includes(s[0])) return s[1] === me();
     if (s[0] === "outbox") return s[1] === me();
     if (s[0] === "invites") { const c = read(p); return /^[2-9A-HJ-NP-Z]{9}$/.test(s[1]) && (!c || c.uid === me()) && (v === null ? !!c : v.uid === me()); }
+    if (s[0] === "later") { const c = read(p); if (c && c.uid !== me()) return false; return v === null ? !!c : v.uid === me() && /^[0-9a-f]{32}$/.test(v.tag) && v.to !== v.uid && Number.isInteger(v.at) && v.at > Date.now() && v.at < Date.now() + 366 * 864e5 && v.rec.ts === v.at && v.rec.id === s[1] && Object.keys(v.rec).sort().join() === "ct,id,iv,ts" && Object.keys(v).sort().join() === "at,rec,tag,to,uid"; }
     if (s[0] === "lookup") return !!verifiedEmail() && s[1] === verifiedEmail() && (v === null || v.uid === me());
     if (s[0] === "knock") return v === null ? (s[1] === me() || s[3] === me()) : s[3] === me();
     return false;
@@ -111,6 +114,18 @@ export function createMockBackend(slot = "") {
     add: code => docRef("invites/" + code).set({ uid: me(), at: Date.now() }),
     remove: code => docRef("invites/" + code).delete(),
   };
+  const later = {
+    watch: cb => collRef("later").onSnapshot(q => cb(q.docs.map(d => ({ id: d.id, ...d.data() })))),
+    put: (id, data) => docRef("later/" + id).set(data),
+    async change(id, data) { await tick(); const c = read("later/" + id); if (!c) return false; await docRef("later/" + id).set({ ...c, ...data }); return true; },
+    async take(id) { await tick(); if (!read("later/" + id)) return false; await docRef("later/" + id).delete(); return true; },
+  };
+  // Stands in for the once-a-minute server job, using the server's own delivery rules.
+  window.__mockRunLater = () => {
+    const raw = (p, v) => { const j = v === null ? null : JSON.stringify(v); if (j === null) { localStorage.removeItem(LS + p); M().delete(p); } else { localStorage.setItem(LS + p, j); M().set(p, j); } ch.postMessage({ p, v: j }); };
+    for (const k of [...M().keys()].filter(k => k.startsWith("later/"))) { const d = delivery(k.slice(6), read(k)); if (d) { raw(d.path, d.data); raw(k, null); } }
+    notify();
+  };
   const presence = {
     set: fields => docRef("presence/" + me()).set({ ...fields, at: Date.now() }).catch(() => {}),
     watch: (id, cb) => docRef("presence/" + id).onSnapshot(s => cb(s.exists ? s.data() : null)),
@@ -121,5 +136,5 @@ export function createMockBackend(slot = "") {
     async get(id) { await tick(20); const v = localStorage.getItem("mfile:" + id); if (v === null) throw err("not-found"); return Uint8Array.from(atob(v), c => c.charCodeAt(0)); },
     async remove(id) { localStorage.removeItem("mfile:" + id); },
   };
-  return { auth, db, people, lookup, invites, presence, files, kind: "mock" };
+  return { auth, db, people, lookup, invites, later, presence, files, kind: "mock" };
 }

@@ -8,6 +8,7 @@ import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
+import { delivery } from "./deliver.js";
 
 initializeApp();
 const db = getFirestore();
@@ -19,6 +20,56 @@ const DEAD_TOKEN = new Set([
   "messaging/invalid-registration-token",
   "messaging/invalid-argument",
 ]);
+
+// Extra profiles have an address the app made up inside this project, so nobody can verify it by email.
+const trusted = (email, verified, project) => !!verified || String(email || "").endsWith(`@profiles.${project}.firebaseapp.com`);
+
+// Alerts one person's phones that "from" wrote to them.
+async function push(from, to) {
+  // Only between people who have already contacted each other (either direction).
+  const [k1, k2] = await Promise.all([
+    db.doc(`knock/${to}/from/${from}`).get(),
+    db.doc(`knock/${from}/from/${to}`).get(),
+  ]);
+  if (!k1.exists && !k2.exists) return { status: 403, error: "no-contact" };
+
+  // Simple per-sender rate limit.
+  const allowed = await db.runTransaction(async tx => {
+    const ref = db.doc(`rate/${from}`);
+    const snap = await tx.get(ref);
+    const win = Math.floor(Date.now() / 60000);
+    const d = snap.exists ? snap.data() : {};
+    const count = d.win === win ? (d.count || 0) + 1 : 1;
+    if (count > MAX_PER_MINUTE) return false;
+    tx.set(ref, { win, count });
+    return true;
+  });
+  if (!allowed) return { status: 429, error: "rate" };
+
+  const [contacts, phones, person] = await Promise.all([
+    db.doc(`data/users/${to}/contacts`).get(),
+    db.doc(`data/users/${to}/push`).get(),
+    db.doc(`people/${from}`).get(),
+  ]);
+  const blocked = contacts.exists ? contacts.get("blocked") || {} : {};
+  if (blocked[from]) return { sent: 0 };
+
+  const devices = phones.exists ? phones.get("devices") || {} : {};
+  const targets = Object.entries(devices).filter(([, v]) => v && typeof v.t === "string" && v.t);
+  if (!targets.length) return { sent: 0 };
+
+  const name = person.exists ? String(person.get("name") || "").slice(0, 60) : "";
+  const result = await getMessaging().sendEach(targets.map(([, v]) => ({
+    token: v.t,
+    data: { t: "msg", from, to, name }, // "to": which profile on that phone
+    android: { priority: "high", ttl: 24 * 3600 * 1000 },
+  })));
+
+  const dead = {};
+  result.responses.forEach((r, i) => { if (r.error && DEAD_TOKEN.has(r.error.code)) dead[`devices.${targets[i][0]}`] = FieldValue.delete(); });
+  if (Object.keys(dead).length) await phones.ref.update(dead);
+  return { sent: result.successCount };
+}
 
 functions.http("notify", async (req, res) => {
   const origin = req.get("origin");
@@ -39,61 +90,45 @@ functions.http("notify", async (req, res) => {
   } catch {
     return res.status(401).json({ error: "auth" });
   }
-  // Extra profiles have an address the app made up inside this project, so nobody can verify it by email.
-  const extra = String(user.email || "").endsWith(`@profiles.${user.aud}.firebaseapp.com`);
-  if (!user.email_verified && !extra) return res.status(403).json({ error: "unverified" });
+  if (!trusted(user.email, user.email_verified, user.aud)) return res.status(403).json({ error: "unverified" });
 
   try {
     const from = user.uid;
     const to = typeof req.body?.to === "string" ? req.body.to : "";
     if (!UID.test(to) || to === from) return res.status(400).json({ error: "to" });
 
-    // Only between people who have already contacted each other (either direction).
-    const [k1, k2] = await Promise.all([
-      db.doc(`knock/${to}/from/${from}`).get(),
-      db.doc(`knock/${from}/from/${to}`).get(),
-    ]);
-    if (!k1.exists && !k2.exists) return res.status(403).json({ error: "no-contact" });
-
-    // Simple per-sender rate limit.
-    const allowed = await db.runTransaction(async tx => {
-      const ref = db.doc(`rate/${from}`);
-      const snap = await tx.get(ref);
-      const win = Math.floor(Date.now() / 60000);
-      const d = snap.exists ? snap.data() : {};
-      const count = d.win === win ? (d.count || 0) + 1 : 1;
-      if (count > MAX_PER_MINUTE) return false;
-      tx.set(ref, { win, count });
-      return true;
-    });
-    if (!allowed) return res.status(429).json({ error: "rate" });
-
-    const [contacts, push, person] = await Promise.all([
-      db.doc(`data/users/${to}/contacts`).get(),
-      db.doc(`data/users/${to}/push`).get(),
-      db.doc(`people/${from}`).get(),
-    ]);
-    const blocked = contacts.exists ? contacts.get("blocked") || {} : {};
-    if (blocked[from]) return res.json({ ok: true, sent: 0 });
-
-    const devices = push.exists ? push.get("devices") || {} : {};
-    const targets = Object.entries(devices).filter(([, v]) => v && typeof v.t === "string" && v.t);
-    if (!targets.length) return res.json({ ok: true, sent: 0 });
-
-    const name = person.exists ? String(person.get("name") || "").slice(0, 60) : "";
-    const result = await getMessaging().sendEach(targets.map(([, v]) => ({
-      token: v.t,
-      data: { t: "msg", from, to, name }, // "to": which profile on that phone
-      android: { priority: "high", ttl: 24 * 3600 * 1000 },
-    })));
-
-    const dead = {};
-    result.responses.forEach((r, i) => { if (r.error && DEAD_TOKEN.has(r.error.code)) dead[`devices.${targets[i][0]}`] = FieldValue.delete(); });
-    if (Object.keys(dead).length) await push.ref.update(dead);
-
-    return res.json({ ok: true, sent: result.successCount });
+    const r = await push(from, to);
+    return res.status(r.status || 200).json(r.error ? { error: r.error } : { ok: true, sent: r.sent });
   } catch (e) {
     console.error("notify failed", e);
     return res.status(500).json({ error: "server" });
   }
+});
+
+// Sends scheduled messages that are due. Google Cloud Scheduler calls this once a minute; nobody else can.
+// Each message is moved in one transaction, so it can't be sent twice or sent after its writer cancelled it.
+functions.http("later", async (req, res) => {
+  const project = process.env.PROJECT || "";
+  const due = await db.collection("later").where("at", "<=", Date.now()).orderBy("at").limit(200).get();
+  let sent = 0;
+  for (const snap of due.docs) {
+    try {
+      const user = await getAuth().getUser(snap.get("uid")).catch(e => { if (e?.code === "auth/user-not-found" || e?.code === "auth/invalid-uid") return null; throw e; });
+      const mine = user && await db.doc(`data/users/${user.uid}/contacts`).get();
+      const to = snap.get("to"), drop = !user || user.disabled || !!(mine.exists && (mine.get("blocked") || {})[to]);
+      const moved = await db.runTransaction(async tx => {
+        const cur = await tx.get(snap.ref);
+        if (!cur.exists) return false;             // cancelled, or already sent
+        if (cur.get("at") > Date.now()) return false; // moved to a later time
+        const d = drop ? null : delivery(cur.id, cur.data());
+        if (d) tx.set(db.doc(d.path), d.data);
+        tx.delete(cur.ref);
+        return !!d;
+      });
+      if (!moved) continue;
+      sent++;
+      if (trusted(user.email, user.emailVerified, project)) await push(user.uid, to).catch(e => console.warn("alert failed", e?.code || e));
+    } catch (e) { console.error("scheduled message failed", e?.code || e); } // stays in place for the next minute
+  }
+  return res.json({ ok: true, sent });
 });

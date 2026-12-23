@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes everything the app needs on the server: database rules, file rules and the notifier.
+# Publishes everything the app needs on the server: database rules, file rules, alerts and scheduled messages.
 # Run it in Google Cloud Shell (https://shell.cloud.google.com). Safe to run again at any time.
 set -euo pipefail
 PROJECT="${PROJECT:-veil-2246e}"
@@ -10,7 +10,7 @@ echo "==> 1 of 3: database and file rules"
 firebase deploy --only firestore:rules,storage --project "$PROJECT"
 echo "==> 2 of 3: letting the app download files"
 gcloud storage buckets update "gs://$PROJECT.firebasestorage.app" --cors-file=cors.json --project "$PROJECT"
-echo "==> 3 of 3: the notifier"
+echo "==> 3 of 3: alerts and scheduled messages"
 PROJECT="$PROJECT" bash functions/deploy.sh
 echo
 echo "ALL DONE. The server is ready for the new app."
