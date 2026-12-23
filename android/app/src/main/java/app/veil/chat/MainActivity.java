@@ -20,6 +20,7 @@ import android.view.WindowManager;
 import android.content.ContentValues;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -38,6 +39,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 
 import org.json.JSONObject;
 
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -45,6 +47,7 @@ import java.lang.ref.WeakReference;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -78,12 +81,14 @@ public class MainActivity extends Activity {
     };
     private static final int REQ_FILE = 9;
     private ValueCallback<Uri[]> pendingFile;
-    private boolean pendingCamera;
+    private boolean pendingCamera, pendingVideo;
+    private volatile boolean smallerVideos = true;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        cameraFile().delete();
+        clear("camera");
+        clear("open");
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(debuggable);
 
@@ -127,6 +132,8 @@ public class MainActivity extends Activity {
                 if (pendingFile != null) pendingFile.onReceiveValue(null);
                 pendingFile = callback;
                 pendingCamera = params.isCaptureEnabled();
+                String[] types = params.getAcceptTypes();
+                pendingVideo = types != null && types.length > 0 && types[0] != null && types[0].startsWith("video/");
                 try {
                     Intent i;
                     if (pendingCamera) {
@@ -139,6 +146,7 @@ public class MainActivity extends Activity {
                         i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     } else {
                         i = params.createIntent();
+                        if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     }
                     startActivityForResult(i, REQ_FILE);
                 } catch (Exception e) {
@@ -279,10 +287,44 @@ public class MainActivity extends Activity {
                 picked = new Uri[]{FileProvider.getUriForFile(this, getPackageName() + ".camera", photo)};
             }
         } else {
-            picked = WebChromeClient.FileChooserParams.parseResult(result, data);
+            picked = pickedFrom(result, data);
         }
-        pendingFile.onReceiveValue(picked);
+        ValueCallback<Uri[]> page = pendingFile;
         pendingFile = null;
+        if (pendingVideo && picked != null && picked.length == 1) {
+            Uri original = picked[0];
+            File small = new File(getCacheDir(), "camera/video" + System.currentTimeMillis() + ".mp4");
+            small.getParentFile().mkdirs();
+            // Hands the page a smaller copy when that worked, otherwise the video as it was picked.
+            VideoShrinker.run(this, original, small, smallerVideos, pct -> tellShrink(pct), ok -> {
+                tellShrink(-1);
+                page.onReceiveValue(new Uri[]{ok ? FileProvider.getUriForFile(this, getPackageName() + ".camera", small) : original});
+            });
+            return;
+        }
+        page.onReceiveValue(picked);
+    }
+
+    /** Everything that was picked: one item, or several at once. */
+    private static Uri[] pickedFrom(int result, Intent data) {
+        if (result != RESULT_OK || data == null) return null;
+        ClipData many = data.getClipData();
+        if (many != null && many.getItemCount() > 0) {
+            Uri[] out = new Uri[many.getItemCount()];
+            for (int i = 0; i < out.length; i++) out[i] = many.getItemAt(i).getUri();
+            return out;
+        }
+        return data.getData() == null ? null : new Uri[]{data.getData()};
+    }
+
+    private void tellShrink(int pct) {
+        if (web != null) web.evaluateJavascript("window.veilShrink&&veilShrink(" + pct + ")", null);
+    }
+
+    /** Empties one of the app's own temporary folders. */
+    private void clear(String folder) {
+        File[] all = new File(getCacheDir(), folder).listFiles();
+        if (all != null) for (File f : all) f.delete();
     }
 
     private WebResourceResponse asset(String path) {
@@ -441,7 +483,57 @@ public class MainActivity extends Activity {
         /** The page has finished with a camera photo: remove it from the phone. */
         @JavascriptInterface
         public void photoDone() {
-            cameraFile().delete();
+            clear("camera");
+        }
+
+        /** Said just before a video is picked: whether big ones should be made smaller. */
+        @JavascriptInterface
+        public boolean videoPick(boolean smaller) {
+            smallerVideos = smaller;
+            return true;
+        }
+
+        /** Starts writing a temporary copy of a received file, so another app can show it. */
+        @JavascriptInterface
+        public synchronized String viewOpen(String name) {
+            dropSave();
+            try {
+                clear("open");
+                File f = new File(getCacheDir(), "open/" + safeName(name));
+                f.getParentFile().mkdirs();
+                savingTo = new FileOutputStream(f);
+                saving = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".camera", f);
+                return saving.toString();
+            } catch (Exception e) {
+                dropSave();
+                return "";
+            }
+        }
+
+        /** Shows that copy in whichever app opens its kind. The copy is deleted when the person comes back. */
+        @JavascriptInterface
+        public synchronized boolean viewShow(String id, String mime) {
+            if (saving == null || !saving.toString().equals(id)) return false;
+            Uri f = saving;
+            try {
+                savingTo.close();
+                savingTo = null;
+                saving = null;
+                String name = f.getLastPathSegment(), type = null;
+                int dot = name == null ? -1 : name.lastIndexOf('.');
+                if (dot >= 0) type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+                if (type == null) type = mime;
+                startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(f, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                return true;
+            } catch (Exception e) {
+                clear("open");
+                return false;
+            }
+        }
+
+        private String safeName(String name) {
+            String s = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").replaceAll("^[._\\s]+", "");
+            return s.isEmpty() ? "file" : s;
         }
 
         /** Shows Android's notification permission prompt once (Android 13+). */
@@ -482,18 +574,19 @@ public class MainActivity extends Activity {
         private Uri saving;
         private OutputStream savingTo;
 
-        /** Starts saving one photo to the gallery (Pictures/Sudoku). Gives "" if this phone can't. */
+        /** Starts saving a photo or video to the gallery, or a file to Downloads. Gives "" if this phone can't. */
         @JavascriptInterface
         public synchronized String saveOpen(String name, String mime) {
-            if (Build.VERSION.SDK_INT < 29 || mime == null || !mime.matches("image/(jpeg|png|webp|gif)")) return "";
+            if (Build.VERSION.SDK_INT < 29 || mime == null) return "";
+            boolean photo = mime.matches("image/(jpeg|png|webp|gif)"), video = mime.startsWith("video/");
             dropSave();
             try {
                 ContentValues v = new ContentValues();
-                v.put(MediaStore.MediaColumns.DISPLAY_NAME, name.replaceAll("[^A-Za-z0-9._-]", "_"));
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName(name));
                 v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Sudoku");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, photo ? "Pictures/Sudoku" : video ? "Movies/Sudoku" : "Download/Sudoku");
                 v.put(MediaStore.MediaColumns.IS_PENDING, 1);
-                saving = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                saving = getContentResolver().insert(photo ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI : video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 savingTo = saving == null ? null : getContentResolver().openOutputStream(saving);
                 if (savingTo == null) { dropSave(); return ""; }
                 return saving.toString();
@@ -595,6 +688,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        clear("open"); // a file shown in another app has been looked at
         paused = false;
         applySecureFlag();
         foreground = true;

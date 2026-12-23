@@ -116,7 +116,7 @@ await run("3. delete for me, star, save", async () => {
 });
 
 await run("4. forwarding", async () => {
-  await A.setInputFiles("#photo-file", { name: "p.png", mimeType: "image/png", buffer: Buffer.from(await png(A), "base64") }); await B.waitForSelector("#msgs img.ph-img", { timeout: 10000 });
+  await A.setInputFiles("#photo-file", { name: "p.png", mimeType: "image/png", buffer: Buffer.from(await png(A), "base64") }); await A.waitForSelector("#tray .stage img"); await A.click("#tray-send"); await B.waitForSelector("#msgs img.ph-img", { timeout: 10000 });
   await hold(B, "#msgs img.ph-img"); await B.waitForSelector("#sheet .acts-list"); check("save is offered for photos", await vis(B, '#sheet [data-act="save"]')); await act(B, "save"); await B.waitForTimeout(400);
   const sv = await B.evaluate(() => window.__native.calls.map(c => c[0]).filter(n => n.startsWith("save"))); check("photo handed to the phone in full", sv[0] === "saveOpen" && sv.at(-1) === "saveClose" && sv.includes("saveChunk"), sv.join());
   await hold(B, "#msgs img.ph-img"); await act(B, "fwd"); await B.waitForSelector("#page .pick"); await B.screenshot({ path: SHOTS + "/f4-forward.png" });

@@ -5,6 +5,7 @@ import * as V from "./crypto.js";
 import * as D from "./door.js";
 import * as VC from "./voice.js";
 import * as PH from "./photo.js";
+import * as F from "./files.js";
 import * as IN from "./invite.js";
 import * as K from "./marks.js";
 import * as L from "./later.js";
@@ -31,7 +32,7 @@ const S = {
   settings: {}, vault: null, hidden: new Set(), dhidden: new Set(), guard: {}, reads: {},
   contacts: { c: {}, blocked: {} }, knocks: new Set(), profSubs: new Map(), presSubs: new Map(), pres: {},
   pairs: new Map(), peerDocs: new Map(), myDocs: new Map(), local: new Map(), myState: new Map(),
-  chats: new Map(), dec: new Map(), pending: new Map(), names: {},
+  chats: new Map(), dec: new Map(), pending: new Map(), names: {}, faces: new Map(), face: null,
   online: new Set(), typing: new Map(), typingTag: null, typingTimer: 0, presAt: 0,
   open: null, inVault: false, vaultOpen: null, reply: null, drafts: new Map(),
   myReady: false, bootTs: Date.now(), seen: new Set(), lastAct: Date.now(), passFails: 0, passUntil: 0,
@@ -54,6 +55,7 @@ const P = {
   invite: () => `data/users/${S.me}/invite`,
   more: () => `data/users/${S.me}/more`,
   marks: () => `data/users/${S.me}/marks`,
+  face: () => `data/users/${S.me}/face`,
   profile: id => `profiles/${id}`,
   box: id => `outbox/${id}/b`,
   doc: (id, docId) => `outbox/${id}/b/${docId}`,
@@ -409,6 +411,10 @@ async function enter(isNew) {
     if (marksBusy) return;
     S.marks = K.cleanMarks(o); S.marksReady = true; render();
   }, listenErr);
+  db.doc(P.face()).onSnapshot(async s => {
+    if (s.metadata.fromCache || !s.exists || (s.data().ts || 0) <= (S.face?.ts || 0)) return;
+    try { const ts = s.data().ts, a = (await V.openSet(S.keys.acctKey, s.data().set))[0] || ""; if (ts > (S.face?.ts || 0)) { S.face = { ts, a }; render(); shareFaces(); } } catch {} // unreadable after a key reset
+  }, listenErr);
   S.B.later.watch(list => { S.laterRaw = list; openLater(); });
   db.doc(P.contacts()).onSnapshot(s => {
     if (s.metadata.fromCache || s.metadata.hasPendingWrites || wq.get(P.contacts())?.busy) return;
@@ -603,6 +609,7 @@ async function rebuild(peer) {
   for (const d of (S.peerDocs.get(peer) || new Map()).values()) {
     if (d.tag !== p.inn) continue;
     if (d.k === "s") peerState = d;
+    else if (d.k === "a") await openFace(p, peer, d);
     else if (d.k === "r") theirs = await openReac(p, peer, p.inn, d);
     else if (d.k === "m") for (const m of d.m || []) recs.push([peer, p.inn, m]);
   }
@@ -643,6 +650,7 @@ async function rebuild(peer) {
     if (!visibleHere && !isHid(peer) && !K.isMuted(S.marks, peer) && !S.marks.arch[peer]) toast(`New message from ${nameOf(peer)}`);
   }
   if (S.open === peer) markRead(peer);
+  shareFace(peer);
 }
 
 function saveState(peer) {
@@ -705,7 +713,7 @@ async function send(peer, body) {
   S.seen.add(id);
   rebuildSoon(peer);
   await flushBucket(bid, [id]);
-  if (!S.pending.has(id) && ["text", "img", "voice"].includes(body.t)) pingPeer(peer);
+  if (!S.pending.has(id) && ["text", "img", "voice", "video", "file"].includes(body.t)) pingPeer(peer);
   rebuildSoon(peer);
 }
 const knocked = new Set();
@@ -752,7 +760,7 @@ function tick() { computePresence(); render(); prune(); }
 // ---------------- people ----------------
 
 const nameOf = id => (id === S.me ? "You" : (S.names[id]?.name || S.contacts.c[id]?.e || "Someone"));
-const avOf = id => S.names[id]?.avatarUrl || avatarFor(id, nameOf(id));
+const avOf = id => (id === S.me ? jpg(S.face?.a) : S.faces.get(id)) || S.names[id]?.avatarUrl || avatarFor(id, nameOf(id));
 const isContact = id => !!S.contacts.c[id];
 let namesBusy = false;
 async function refreshNames() {
@@ -847,7 +855,7 @@ function sysText(it, peer) {
   return "";
 }
 // What a message says in one line: its text, or what kind of attachment it is.
-const bodyText = b => (b?.t === "img" ? "Photo" : b?.t === "voice" ? "Voice message" : String(b?.x || ""));
+const bodyText = b => { const c = b?.c ? `: ${b.c}` : ""; return b?.t === "img" ? "Photo" + c : b?.t === "video" ? "Video" + c : b?.t === "voice" ? "Voice message" : b?.t === "file" ? F.cleanName(b.n) + c : String(b?.x || ""); };
 function preview(it, peer) {
   if (!it) return "";
   if (it.del) return it.from === S.me ? "You deleted a message" : "Message deleted";
@@ -942,6 +950,7 @@ function drawChat() {
   $("selbar").hidden = $("seltop").hidden = !has || !S.sel; $("findbar").hidden = !has || !S.find; $("findnav").hidden = !has || !S.find;
   if (has && (S.sel || S.find)) $("composer").hidden = true;
   if (has && (S.sel || S.find)) $("chat-top").hidden = true;
+  $("recbar").hidden = !has || !rec; if (rec) $("composer").hidden = $("replybar").hidden = true;
   $("reqbar").hidden = !has || isContact(peer);
   $("chat").classList.toggle("vault-mode", has && isHid(peer));
   if (!has) { $("tolast").hidden = true; if (lastChatPeer) { $("msgs").innerHTML = ""; lastChatHtml = ""; } lastChatPeer = null; return; }
@@ -979,13 +988,8 @@ function drawChat() {
     else {
       const r = it.body.r;
       const q = r ? `<span class="q" data-q="${esc(`${r.w}|${r.id}`)}"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
-      inner = it.body?.t === "img"
-        ? photoUrls.has(it.body.f)
-          ? `<img class="ph-img" alt="Photo" draggable="false" data-id="${esc(it.body.f)}" src="${photoUrls.get(it.body.f)}" style="${photoBox(it.body)}">`
-          : `<button class="ph" type="button" data-photo="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" style="${photoBox(it.body)}">${photoFailed.has(it.body.f) ? "Photo · tap to retry" : "Loading photo…"}</button>`
-        : it.body?.t === "voice"
-        ? `<button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button>`
-        : S.find?.q ? markText(it.body.x || "", S.find.q) : linkify(it.body.x || "");
+      const words = t => (S.find?.q ? markText(t, S.find.q) : linkify(t));
+      inner = ["img", "voice", "video", "file"].includes(it.body?.t) ? mediaHtml(peer, it, words) : words(it.body.x || "");
       inner = (it.body.fw ? `<span class="fwd">${ico("fwd")}Forwarded</span>` : "") + q + inner;
     }
     const key = keyOf(it), re = it.del ? [] : K.chips(c.mine, c.theirs, key);
@@ -1000,6 +1004,7 @@ function drawChat() {
   const waiting = S.sel || S.find ? [] : laterList().filter(x => x.to === peer);
   if (waiting.length) out.push(`<div class="sys">Only you can see ${waiting.length === 1 ? "this" : "these"} until ${waiting.length === 1 ? "it's" : "they're"} sent</div>`);
   for (const w of waiting) out.push(`<div class="b me wait" data-later="${esc(w.id)}">${w.bad ? "This message can't be opened any more" : linkify(w.body.x || "")}<span class="meta">${ico("clock")}${esc(L.whenText(w.at))}</span></div>`);
+  if (!S.sel && !S.find) for (const j of jobs) if (j.peer === peer) out.push(jobHtml(j));
   if (S.typing.has(peer)) out.push(`<div class="typing" aria-label="typing"><i></i><i></i><i></i></div>`);
   if (S.sel) $("sel-n").textContent = `${S.sel.size} selected`;
   if (S.find) $("find-n").textContent = !S.find.q ? "" : S.find.hits.length ? `${S.find.hits.length - S.find.i} of ${S.find.hits.length}` : "No matches";
@@ -1015,10 +1020,10 @@ function drawChat() {
   const old = switched ? null : new Set([...box.querySelectorAll(".b[data-key]")].map(b => b.dataset.key));
   box.innerHTML = html; lastChatHtml = html; lastChatPeer = peer;
   if (old) for (const b of box.querySelectorAll(".b[data-key]")) if (!old.has(b.dataset.key)) b.classList.add("fresh");
-  photoWatch.disconnect();
+  drawPlay(); drawJobs(); photoWatch.disconnect();
   for (const b of box.querySelectorAll(".ph")) if (!photoFailed.has(b.dataset.photo)) photoWatch.observe(b);
   // A photo that was deleted or has disappeared must not stay on screen.
-  if (!$("viewer").hidden && !items.some(it => !it.del && it.body?.f === $("viewer").dataset.id)) closeViewer();
+  if (!$("viewer").hidden && $("viewer").dataset.id !== "face" && !items.some(it => !it.del && it.body?.f === $("viewer").dataset.id)) closeViewer();
   if (S.find && !switched) { /* the search decides where to look */ }
   else if (switched || near || S.forceBottom) { box.scrollTop = box.scrollHeight; S.forceBottom = false; S.newBelow = 0; }
   drawToLast();
@@ -1040,13 +1045,13 @@ function openChat(id) {
   S.open = id; S.reply = null; S.sel = S.find = null; S.forceBottom = true;
   $("draft").value = S.drafts.get(id) || ""; updateSend();
   $("app").classList.add("in-chat");
-  draw(); autosize(); markRead(id);
+  draw(); autosize(); markRead(id); unstashTray(id);
   if (FINE) setTimeout(() => $("draft").focus(), 30);
 }
 function closeChat() {
   stopEdit(); S.sel = S.find = null;
   if (S.open) { const v = $("draft").value; if (v.trim()) S.drafts.set(S.open, v); else S.drafts.delete(S.open); }
-  stopTyping(); cancelVoice(); closeViewer();
+  stopTyping(); cancelVoice(); stopPlay(); closeViewer(); stashTray();
   S.open = null; S.reply = null; $("app").classList.remove("in-chat"); render();
 }
 $("chat-back").onclick = closeChat;
@@ -1083,9 +1088,10 @@ wirePress($("msgs"), (el, e) => {
   if (re) { e.preventDefault(); return react(S.open, el.dataset.key, re.dataset.e); }
   if (q) return jumpTo(q.dataset.q);
   if (el.dataset.later) return laterMenu(el.dataset.later);
+  if (el.dataset.job) return jobMenu(el.dataset.job);
   if (el.dataset.act === "verify") return verifySheet(S.open);
   if (el.dataset.mid && S.pending.get(el.dataset.mid) === "failed") retry(S.open, el.dataset.mid);
-}, el => { if (S.sel) return; if (el.dataset.mid) msgMenu(el); else if (el.dataset.later) laterMenu(el.dataset.later); }, ".b,.e2e,.sys.warn");
+}, el => { if (S.sel) return; if (el.dataset.mid) msgMenu(el); else if (el.dataset.later) laterMenu(el.dataset.later); else if (el.dataset.job) jobMenu(el.dataset.job); }, ".b,.e2e,.sys.warn");
 // Links open in the phone's browser.
 document.addEventListener("click", e => {
   const a = e.target.closest("a[href^='https://']"); if (!a || e.defaultPrevented) return;
@@ -1099,10 +1105,12 @@ function updateSend() { $("send").disabled = !$("draft").value.trim(); }
 $("draft").addEventListener("input", () => { autosize(); updateSend(); if ($("draft").value) typingNow(); else stopTyping(); });
 $("draft").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && FINE && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
 // ---------------- voice messages ----------------
-let rec = null, recChunks = [], recStart = 0, recPeer = null, recStream = null, recTimer = 0, recAsking = false;
+// ms: finished parts; at: when the running part began, 0 while paused; lv: loudness, ten times a second.
+let rec = null, recAsking = false;
+const recMs = () => (rec ? Math.min(VC.MAX_VOICE_MS, rec.ms + (rec.at ? Date.now() - rec.at : 0)) : 0);
 // Disappearing messages apply to attachments too.
 const withTimer = (peer, body) => { const ttl = S.chats.get(peer)?.ttl; return ttl ? { ...body, e: ttl } : body; };
-$("mic").addEventListener("click", () => (rec ? stopVoice() : startVoice()));
+$("mic").addEventListener("click", startVoice);
 let micAsked = 0;
 window.veilMic = ok => {
   endPick();
@@ -1115,121 +1123,345 @@ window.veilMic = ok => {
   toast("Microphone not allowed. Tap the mic to try again.");
 };
 async function startVoice() {
-  const peer = S.open; if (recAsking || !peer || !S.pairs.get(peer)) return;
+  const peer = S.open; if (rec || recAsking || !peer || !S.pairs.get(peer)) return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return toast("Recording isn't available on this device.");
   // The Android app asks for the permission itself, before the page touches the microphone.
   if (native("micState") === "ask") { startPick(); micAsked = Date.now(); native("askMic"); return; }
-  recAsking = true;
-  try { recStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch (err) {
-    return toast(err?.name === "NotAllowedError" ? "Allow the microphone to send voice messages." : "Couldn't start the microphone. Try again.");
-  }
+  let stream; recAsking = true;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (err) { return toast(err?.name === "NotAllowedError" ? "Allow the microphone to send voice messages." : "Couldn't start the microphone. Try again."); }
   finally { recAsking = false; }
-  if (S.open !== peer) return stopMic();
+  const off = () => stream.getTracks().forEach(t => t.stop());
+  if (S.open !== peer) return off();
+  stopPlay(); stopEdit(); $("draft").blur();
   const mime = VC.pickAudioType(t => MediaRecorder.isTypeSupported(t));
-  const r = new MediaRecorder(recStream, mime ? { mimeType: mime } : {});
-  rec = r; recChunks = []; recPeer = peer; recStart = Date.now();
-  r.ondataavailable = e => { if (e.data?.size) recChunks.push(e.data); };
-  r.start();
-  $("mic").classList.add("rec");
-  recTimer = setTimeout(stopVoice, VC.MAX_VOICE_MS); // longest allowed recording
+  const r = new MediaRecorder(stream, mime ? { mimeType: mime } : {}), x = { r, off, peer, chunks: [], ms: 0, at: Date.now(), lv: [], ctx: null, an: null };
+  r.ondataavailable = e => { if (e.data?.size) x.chunks.push(e.data); };
+  try { // only for the moving picture of the sound; recording works without it
+    x.ctx = new AudioContext(); x.an = x.ctx.createAnalyser(); x.an.fftSize = 512; x.ctx.createMediaStreamSource(stream).connect(x.an);
+  } catch { x.an = null; }
+  rec = x; r.start(); x.tick = setInterval(recTick, 100); recDraw(); draw();
 }
-function stopMic() { recStream?.getTracks().forEach(t => t.stop()); recStream = null; }
+function recTick() {
+  if (!rec) return;
+  if (rec.at) {
+    let top = 0;
+    if (rec.an) { const b = new Uint8Array(rec.an.fftSize); rec.an.getByteTimeDomainData(b); for (const v of b) top = Math.max(top, Math.abs(v - 128) / 128); }
+    rec.lv.push(top);
+    if (recMs() >= VC.MAX_VOICE_MS) { recPause(true); toast("That's the 2-minute limit. Send it or cancel."); }
+  }
+  recDraw();
+}
+const REC_BARS = 58;
+$("rec-bars").innerHTML = "<i></i>".repeat(REC_BARS);
+function recDraw() {
+  $("rec-time").textContent = F.clock(recMs());
+  $("recbar").classList.toggle("held", !rec.at);
+  const full = recMs() >= VC.MAX_VOICE_MS;
+  $("rec-pause").textContent = rec.at ? "Pause" : "Resume"; $("rec-pause").disabled = full;
+  const lv = rec.lv.slice(-REC_BARS);
+  [...$("rec-bars").children].forEach((b, i) => { b.classList.toggle("on", i < lv.length); b.style.height = i < lv.length ? `${Math.round(12 + 88 * Math.min(1, Math.sqrt(lv[i]) * 1.2))}%` : "12%"; });
+}
+function recPause(full = false) {
+  if (!rec) return;
+  if (rec.at) { rec.ms = full ? VC.MAX_VOICE_MS : recMs(); rec.at = 0; try { rec.r.pause(); } catch {} }
+  else if (rec.ms < VC.MAX_VOICE_MS) { rec.at = Date.now(); try { rec.r.resume(); } catch {} }
+  recDraw();
+}
+function recEnd() { const x = rec; rec = null; clearInterval(x.tick); x.ctx?.close().catch(() => {}); return x; }
 // Leaving the app or the chat throws the recording away and switches the microphone off.
-function cancelVoice() {
-  const r = rec; if (!r) return; rec = null;
-  clearTimeout(recTimer); $("mic").classList.remove("rec");
-  r.onstop = null; r.stop(); stopMic();
-}
-const stopVoice = () => busySend(stopVoiceNow);
-async function stopVoiceNow() {
-  const r = rec; if (!r) return; rec = null;
-  clearTimeout(recTimer); $("mic").classList.remove("rec");
-  const peer = recPeer, ms = Math.min(Date.now() - recStart, VC.MAX_VOICE_MS), mime = r.mimeType || "audio/webm";
-  await new Promise(res => { r.onstop = res; r.stop(); });
-  stopMic();
-  const fileId = rid();
-  let body;
-  try { body = VC.voiceBody({ fileId, ms, mime }); } catch (err) { return toast(err.message); }
-  const p = S.pairs.get(peer); if (!p) return;
-  const bytes = new Uint8Array(await new Blob(recChunks, { type: mime }).arrayBuffer());
-  try { await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes)); }
-  catch { return toast("Couldn't send the voice message. Try again."); }
-  S.forceBottom = true;
-  await send(peer, withTimer(peer, body));
-}
-const voiceLabel = b => `\u25B6 Voice message \u00B7 ${Math.max(1, Math.round(Number(b.dataset.ms) / 1000))}s`;
-$("msgs").addEventListener("click", e => {
-  if (e.defaultPrevented) return; // the end of a long press
-  const b = e.target.closest(".vp"); if (b) playVoice(b);
-  const ph = e.target.closest(".ph"); if (ph) loadPhoto(ph);
-  const img = e.target.closest(".ph-img"); if (img) openViewer(img);
-});
-async function playVoice(b) {
-  if (b.dataset.busy) return; b.dataset.busy = "1";
-  try {
-    const p = S.pairs.get(S.open); if (!p) return;
-    if (!b.dataset.url) {
-      const bytes = await V.openBlob(p.key, b.dataset.voice, await S.B.files.get(b.dataset.voice));
-      b.dataset.url = URL.createObjectURL(new Blob([bytes], { type: b.dataset.mime }));
-    }
-    const a = new Audio(b.dataset.url);
-    b.textContent = "\u25B6 Playing\u2026";
-    a.onended = () => { b.textContent = voiceLabel(b); };
-    await a.play();
-  } catch { toast("Couldn't play this voice message."); b.textContent = voiceLabel(b); }
-  finally { delete b.dataset.busy; }
+function cancelVoice() { if (!rec) return; const x = recEnd(); x.r.onstop = null; try { x.r.stop(); } catch {} x.off(); }
+$("rec-cancel").onclick = () => { cancelVoice(); draw(); };
+$("rec-pause").onclick = () => recPause();
+$("rec-send").onclick = async () => {
+  if (!rec) return; const ms = recMs(), x = recEnd(), mime = x.r.mimeType || "audio/webm";
+  await new Promise(res => { x.r.onstop = res; x.r.stop(); }); x.off(); draw();
+  const id = rid(); let body;
+  try { body = { ...VC.voiceBody({ fileId: id, ms, mime }), w: F.packLevels(x.lv) }; } catch (err) { return toast(err.message); }
+  queueJobs([{ id, peer: x.peer, blob: new Blob(x.chunks, { type: mime }), body: takeReply(x.peer, body) }]);
+};
+// Whatever is sent next answers the message being replied to.
+function takeReply(peer, body) {
+  if (!S.reply || S.open !== peer) return body;
+  const r = { id: S.reply.id, w: S.reply.from, x: S.reply.x.slice(0, 120) }; S.reply = null; return { ...body, r };
 }
 
-// ---------------- photos ----------------
-// Choosing a photo or answering Android's microphone prompt briefly takes the screen away from
+// Playing: one at a time, and it keeps going when the chat redraws around it.
+let play = null, rate = 1;
+const voiceHtml = (peer, b) => `<span class="vp" data-voice="${esc(b.f)}" data-peer="${esc(peer)}" data-ms="${Number(b.d) || 0}"><button class="vp-b" type="button" aria-label="Play voice message">${ico("play")}${ico("pause")}</button><span class="wave" aria-hidden="true">${F.levels(b.w).map(n => `<i style="height:${14 + n * 9}%"></i>`).join("")}</span><button class="vp-r" type="button" aria-label="Playback speed">1x</button><span class="vp-t">${F.clock(Number(b.d) || 0)}</span></span>`;
+function stopPlay() { const p = play; play = null; if (p?.a) { p.a.onended = p.a.ontimeupdate = null; p.a.pause(); } if (p?.url) URL.revokeObjectURL(p.url); drawPlay(); }
+function drawPlay() {
+  for (const v of document.querySelectorAll(".vp")) {
+    const on = play?.id === v.dataset.voice, ms = Number(v.dataset.ms), at = on && play.a ? play.a.currentTime * 1000 : 0, bars = v.querySelectorAll(".wave i");
+    v.classList.toggle("on", on); v.classList.toggle("held", on && !!play.a?.paused);
+    bars.forEach((b, i) => b.classList.toggle("past", on && i < bars.length * at / (ms || 1)));
+    v.querySelector(".vp-t").textContent = on ? `${F.clock(Math.min(at, ms))} of ${F.clock(ms)}` : F.clock(ms);
+    v.querySelector(".vp-r").textContent = `${rate}x`;
+    v.querySelector(".vp-b").setAttribute("aria-label", on && !play.a?.paused ? "Pause" : "Play voice message");
+  }
+}
+async function playVoice(v) {
+  const id = v.dataset.voice, peer = v.dataset.peer, body = bodyOf(peer, id); if (!body) return;
+  if (play?.id === id) { if (!play.a) return; if (play.a.paused) play.a.play().catch(() => {}); else play.a.pause(); return drawPlay(); }
+  stopPlay(); const p = play = { id, a: null, url: "" }; drawPlay();
+  try {
+    const url = URL.createObjectURL(new Blob([await getFile(peer, body)], { type: body.m }));
+    if (play !== p) return URL.revokeObjectURL(url);
+    p.url = url; p.a = new Audio(url); p.a.playbackRate = rate; p.a.ontimeupdate = drawPlay; p.a.onended = stopPlay;
+    await p.a.play(); drawPlay();
+  } catch { if (play === p) { stopPlay(); toast("Couldn't play this voice message."); } }
+}
+// Taps on pictures, videos, files and voice messages, in the chat and on pages alike.
+function mediaTap(e) {
+  const t = s => e.target.closest(s); let el;
+  if ((el = t(".vp"))) {
+    if (t(".vp-b")) playVoice(el);
+    else if (t(".vp-r")) { rate = { 1: 1.5, 1.5: 2, 2: 1 }[rate]; if (play?.a) play.a.playbackRate = rate; drawPlay(); }
+    else if (t(".wave") && play?.id === el.dataset.voice && play.a) { const r = t(".wave").getBoundingClientRect(); play.a.currentTime = Math.min(0.98, Math.max(0, (e.clientX - r.left) / r.width)) * Number(el.dataset.ms) / 1000; drawPlay(); }
+  }
+  else if ((el = t(".ph"))) loadPhoto(el);
+  else if ((el = t(".ph-img"))) openViewer(el);
+  else if ((el = t(".vid"))) openVideo(el);
+  else if ((el = t(".fo"))) openDoc(el);
+  else if ((el = t(".fs"))) { const b = bodyOf(el.dataset.peer, el.dataset.file); if (b) saveFile(el.dataset.peer, b); }
+  else return false;
+  return true;
+}
+$("msgs").addEventListener("click", e => { if (!e.defaultPrevented) mediaTap(e); }); // prevented: the end of a long press
+
+// ---------------- picking ----------------
+// Choosing something or answering Android's microphone prompt briefly takes the screen away from
 // the app, so it isn't treated as leaving straight away. It is as soon as the phone reports Home
-// or Recents, or after PICK_MS away. A photo chosen after that is still sent, from behind Sudoku.
+// or Recents, or after PICK_MS away. What was picked after that waits in its chat.
 const PICK_MS = 20 * 1000;
-let picking = 0, pickPeer = null, awayAt = 0, awayTimer = 0;
+let picking = 0, awayAt = 0, awayTimer = 0, shrinking = 0;
 const stopAway = () => { clearTimeout(awayTimer); awayTimer = 0; awayAt = 0; };
 const startPick = () => { stopAway(); picking = Date.now(); };
 const endPick = () => { const mine = picking; setTimeout(() => { if (picking === mine) picking = 0; }, 1500); };
+const INPUTS = { "photo-file": "", "photo-cam": "", "video-file": "", "any-file": "file" };
+function pick(id) {
+  if (Date.now() - shrinking < 15000) return toast("Still getting your last video ready.");
+  const i = $(id); i._peer = S.open; startPick();
+  if (id === "video-file") native("videoPick", S.settings.smaller !== false);
+  i.click();
+}
+for (const [id, asked] of Object.entries(INPUTS)) {
+  $(id).addEventListener("cancel", endPick);
+  $(id).addEventListener("change", e => { const i = e.target, files = [...i.files], peer = i._peer || S.open; i._peer = null; i.value = ""; shrinking = 0; addPicked(peer, files, asked); });
+}
+// The phone is making a long video small enough to send.
+window.veilShrink = pct => { if (pct < 0) { shrinking = 0; $("toast").classList.remove("on"); return; } shrinking = Date.now(); toast(`Making the video smaller… ${Math.round(pct)}%`, 6000); };
+function attachSheet() {
+  const tile = (act, icon, t, s) => `<button class="tile" type="button" data-act="${act}">${ico(icon)}<b>${t}</b><small>${s}</small></button>`;
+  $("draft").blur();
+  openSheet(`<h2>Send to ${esc(nameOf(S.open).split(" ")[0])}</h2><div class="tiles">${tile("photos", "img", "Photos", `Up to ${F.MAX_PICK} at once`)}${tile("cam", "cam", "Camera", "Take a photo")}${tile("video", "video", "Video", "Up to 25 MB")}${tile("file", "doc", "File", "Up to 25 MB")}</div>
+    <p class="muted small" style="margin-top:14px">Videos and files stay on the server for 30 days. Photos stay longer.</p>`,
+    Object.fromEntries([["photos", "photo-file"], ["cam", "photo-cam"], ["video", "video-file"], ["file", "any-file"]].map(([a, id]) => [a, () => { closeSheet(); pick(id); }])));
+}
+$("attach").addEventListener("click", attachSheet);
+
+// ---------------- the preview before sending ----------------
+// Nothing leaves the phone until Send. If the app covers itself or the chat closes meanwhile, the
+// preview waits (LATE_MS at most) and comes back only when that same chat is opened again.
+const LATE_MS = 10 * 60 * 1000, late = new Map();
+let tray = null, trayKey = "";
+const dropItems = t => { for (const it of t?.items || []) if (it.url) URL.revokeObjectURL(it.url); };
+const cleanPicks = () => { if (!tray && !late.size && !jobs.length) native("photoDone"); };
+async function addPicked(peer, files, asked) {
+  endPick(); if (!files.length || !peer || !S.pairs.get(peer)) return cleanPicks();
+  // Nothing about a chat may show over Sudoku: a problem is reported after unlocking.
+  const say = m => { if (S.front) S.lateToast = m; else toast(m, 4500); };
+  const t = tray?.peer === peer ? tray : late.get(peer) || { peer, items: [], i: 0 }, room = F.MAX_PICK - t.items.length;
+  if (files.length > room) { files = files.slice(0, room); say(`Up to ${F.MAX_PICK} at once. The rest were left out.`); }
+  const fresh = [];
+  for (const file of files) {
+    const kind = F.kindOf(file, asked);
+    if (kind !== "img") try { F[kind === "video" ? "videoBody" : "fileBody"]({ name: file.name, bytes: file.size, ms: 0 }); } catch (err) { say(err.message); continue; }
+    fresh.push({ kind, file, name: F.cleanName(file.name), cap: "", busy: true });
+  }
+  if (!fresh.length) return cleanPicks();
+  keepCaption(); t.i = t.items.length; t.items.push(...fresh); t.at = Date.now();
+  if (!S.front && S.open === peer) { late.delete(peer); tray = t; $("draft").blur(); drawTray(); }
+  else { late.set(peer, t); say("What you picked is ready. Open the chat to send it."); }
+  for (const it of fresh) {
+    try { await prepare(it); it.busy = false; }
+    catch { t.items = t.items.filter(x => x !== it); t.i = Math.max(0, Math.min(t.i, t.items.length - 1)); say(it.kind === "img" ? "Couldn't open that photo." : "Couldn't open that file."); if (!t.items.length) { late.delete(peer); if (tray === t) closeTray(); } }
+    if (tray === t) drawTray();
+  }
+}
+async function prepare(it) {
+  if (it.kind === "img") {
+    const img = await createImageBitmap(it.file); let blob = it.file, w = img.width, h = img.height, mime = it.file.type;
+    if (S.settings.smaller !== false || !/^image\/(jpeg|png|webp|gif)$/.test(mime)) {
+      // Redrawing the photo on a canvas drops its metadata (including location) and caps its size.
+      if (S.settings.smaller !== false) ({ w, h } = PH.fitSize(w, h));
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h); // JPEG has no transparency
+      blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.85)); if (!blob) throw new Error("photo"); mime = "image/jpeg";
+    }
+    img.close?.(); it.blob = blob; it.url = URL.createObjectURL(blob); it.make = id => PH.photoBody({ fileId: id, mime, w, h, bytes: blob.size });
+    return;
+  }
+  it.blob = it.file;
+  if (it.kind === "video") {
+    it.url = URL.createObjectURL(it.file);
+    const v = await probe(it.url).catch(() => null);
+    if (v) { it.poster = v.poster; it.make = id => F.videoBody({ fileId: id, mime: it.file.type, w: v.w, h: v.h, ms: v.ms, bytes: it.file.size, poster: v.poster }); return; }
+    it.kind = "file"; URL.revokeObjectURL(it.url); it.url = ""; // this phone can't play it; it still travels as a file
+  }
+  it.make = id => F.fileBody({ fileId: id, name: it.file.name, mime: it.file.type, bytes: it.file.size });
+}
+// Size, length and one small picture of a video.
+async function probe(url) {
+  const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.preload = "auto";
+  const on = (name, ms) => new Promise((res, rej) => { const t = setTimeout(() => rej(new Error(name)), ms); v.addEventListener(name, () => { clearTimeout(t); res(); }, { once: true }); v.addEventListener("error", () => { clearTimeout(t); rej(new Error("video")); }, { once: true }); });
+  try {
+    const meta = on("loadeddata", 15000); v.src = url; await meta;
+    const w = v.videoWidth, h = v.videoHeight, ms = Number.isFinite(v.duration) ? v.duration * 1000 : 0; if (!w || !h) throw new Error("video");
+    let poster = "";
+    try {
+      const seek = on("seeked", 6000); v.currentTime = Math.min(0.6, ms / 2000); await seek;
+      for (const [max, q] of [[320, 0.55], [240, 0.45], [160, 0.4]]) {
+        const s = PH.fitSize(w, h, max), c = document.createElement("canvas"); c.width = s.w; c.height = s.h; c.getContext("2d").drawImage(v, 0, 0, s.w, s.h);
+        const b = await new Promise(res => c.toBlob(res, "image/jpeg", q)); poster = V.b64e(new Uint8Array(await b.arrayBuffer())); if (poster.length <= 14000) break; poster = "";
+      }
+    } catch {}
+    return { w, h, ms, poster };
+  } finally { v.removeAttribute("src"); v.load(); }
+}
+const docHtml = (name, s) => `<span class="doc"><span class="di">${ico("doc")}</span><span><b>${esc(name)}</b><small>${F.kindText(name)}, ${F.sizeText(s)}</small></span></span>`;
+const jpg = p => (/^[A-Za-z0-9_-]{100,60000}$/.test(p || "") ? "data:image/jpeg;base64," + p.replace(/-/g, "+").replace(/_/g, "/") : "");
+function drawTray() {
+  const t = tray; $("tray").hidden = !t; if (!t) { $("tray-stage").innerHTML = ""; trayKey = ""; return; }
+  const it = t.items[t.i], n = t.items.length, key = `${t.items.length}|${t.i}|${it.url || ""}|${it.busy}`;
+  $("tray").classList.toggle("vault-mode", isHid(t.peer));
+  $("tray-to").textContent = `To ${nameOf(t.peer)}`;
+  if (key !== trayKey) {
+    trayKey = key;
+    $("tray-stage").innerHTML = it.busy ? `<p>Getting it ready…</p>` : it.kind === "img" ? `<img alt="${esc(it.name)}" src="${it.url}">` : it.kind === "video" ? `<video src="${it.url}" controls playsinline disablepictureinpicture controlslist="nodownload nofullscreen noremoteplayback"></video>` : docHtml(it.name, it.file.size);
+    $("tray-cap").value = it.cap;
+  }
+  $("tray-tts").innerHTML = t.items.map((x, i) => `<button class="tt ${i === t.i ? "on" : ""}" type="button" data-i="${i}" aria-label="${esc(x.name)}">${x.busy ? "" : x.kind === "img" ? `<img alt="" src="${x.url}">` : x.kind === "video" ? (x.poster ? `<img alt="" src="${jpg(x.poster)}">` : "") + ico("play") : ico("doc")}</button>`).join("") + (n < F.MAX_PICK ? `<button class="tt add" id="tray-add" type="button" aria-label="Add more">${ico("plus")}</button>` : "");
+  $("tray-send").textContent = n > 1 ? `Send ${n}` : "Send"; $("tray-send").disabled = t.items.some(x => x.busy);
+}
+function keepCaption() { if (tray && trayKey) tray.items[tray.i].cap = $("tray-cap").value; }
+function closeTray() { const t = tray; tray = null; dropItems(t); drawTray(); cleanPicks(); }
+function stashTray() { if (!tray) return; keepCaption(); tray.at = Date.now(); late.set(tray.peer, tray); tray = null; drawTray(); }
+function unstashTray(peer) {
+  for (const [id, t] of late) if (Date.now() - t.at > LATE_MS) { late.delete(id); dropItems(t); }
+  const t = late.get(peer); if (!t) return cleanPicks(); late.delete(peer); tray = t; drawTray();
+}
+$("tray-cap").addEventListener("input", keepCaption);
+$("tray-x").onclick = closeTray;
+$("tray-del").onclick = () => { const t = tray; if (!t) return; const [x] = t.items.splice(t.i, 1); if (x.url) URL.revokeObjectURL(x.url); if (!t.items.length) return closeTray(); t.i = Math.min(t.i, t.items.length - 1); drawTray(); };
+$("tray-tts").addEventListener("click", e => {
+  const b = e.target.closest(".tt"); if (!b || !tray) return; keepCaption();
+  if (b.id === "tray-add") return pick("photo-file");
+  tray.i = Number(b.dataset.i); drawTray();
+});
+$("tray-form").onsubmit = e => {
+  e.preventDefault(); const t = tray; if (!t || t.items.some(x => x.busy)) return; keepCaption();
+  const list = [];
+  for (const it of t.items) { const id = rid(); try { list.push({ id, peer: t.peer, blob: it.blob, url: it.url, strip: it.kind === "video" && S.settings.smaller !== false, body: F.withCaption(it.make(id), it.cap) }); } catch (err) { toast(err.message); } }
+  if (list.length) list[0].body = takeReply(t.peer, list[0].body);
+  tray = null; drawTray(); queueJobs(list);
+};
+
+// ---------------- sending pictures, videos, files and recordings ----------------
+// One after another, in the order they were sent. Each shows in the chat until it's on its way; one that
+// fails stays there and can be sent again.
+const jobs = []; let jobsOn = false;
+function queueJobs(list) { for (const j of list) jobs.push(Object.assign(j, { state: "wait", pct: 0 })); S.forceBottom = true; render(); runJobs(); }
+async function runJobs() {
+  if (jobsOn) return; jobsOn = true;
+  try { await busySend(async () => { for (let j; (j = jobs.find(x => x.state === "wait"));) await runJob(j); }); } finally { jobsOn = false; cleanPicks(); }
+}
+const endJob = j => { const i = jobs.indexOf(j); if (i >= 0) jobs.splice(i, 1); };
+async function runJob(j) {
+  j.state = "up"; j.pct = 0; j.stop = new AbortController(); drawJobs();
+  try {
+    const p = S.pairs.get(j.peer); if (!p) throw new Error("contact");
+    const bytes = new Uint8Array(await j.blob.arrayBuffer()); if (j.strip) F.stripPlace(bytes);
+    const sealed = await V.sealBlob(p.key, j.id, bytes);
+    await S.B.files.put(j.id, sealed, { temp: F.isTemp(j.body), signal: j.stop.signal, onProgress: f => { j.pct = Math.round(f * 100); drawJobs(); } });
+    if (!jobs.includes(j)) return;
+    if (j.body.t === "img" && j.url) photoUrls.set(j.id, j.url); else if (j.url) URL.revokeObjectURL(j.url);
+    endJob(j); S.forceBottom = true;
+    await send(j.peer, withTimer(j.peer, j.body));
+  } catch (err) {
+    if (!jobs.includes(j)) return; // stopped by the person
+    console.warn("send", err); j.state = "fail"; const m = `Couldn't send ${{ img: "that photo", video: "that video", voice: "the voice message" }[j.body.t] || "that file"}. Try again.`;
+    if (S.front) S.lateToast = m; else if (S.open !== j.peer) toast(m); // in the chat itself, the bubble says so
+    render();
+  }
+}
+const jobHtml = j => {
+  const b = j.body, main = b.t === "img" ? `<img class="up-img" alt="Photo" src="${j.url}" style="${photoBox(b)}">` : b.t === "video" ? videoHtml(j.peer, b) : b.t === "voice" ? `<span class="up-v">${ico("mic")}Voice message, ${F.clock(b.d)}</span>` : docHtml(b.n, b.s);
+  return `<div class="b me gap up ${j.state === "fail" ? "fail" : ""}" data-job="${esc(j.id)}">${main}${b.c ? `<span class="cap">${esc(b.c)}</span>` : ""}<span class="meta"><span class="pct">${j.state === "fail" ? "Not sent. Tap to try again" : ""}</span></span></div>`;
+};
+function drawJobs() { for (const el of document.querySelectorAll("#msgs [data-job]")) { const j = jobs.find(x => x.id === el.dataset.job); if (j && j.state !== "fail") el.querySelector(".pct").textContent = j.state === "wait" ? "Waiting" : `Sending ${j.pct}%`; } }
+function jobMenu(id) {
+  const j = jobs.find(x => x.id === id); if (!j) return; const failed = j.state === "fail";
+  openSheet(`<h2>${failed ? "Not sent" : "Sending"}</h2><p class="muted">${failed ? "Check your connection, then try again. It stays here only while the app is open." : "Keep the app open until it's sent."}</p>
+    <div class="stack">${failed ? `<button class="btn pri" data-act="again">Try again</button>` : ""}<button class="btn ghost" data-act="drop">${failed ? "Remove" : "Stop sending"}</button></div>`, {
+    again: () => { closeSheet(); if (j.state === "fail") j.state = "wait"; render(); runJobs(); },
+    drop: () => { closeSheet(); if (!jobs.includes(j)) return toast("It was already sent."); endJob(j); j.stop?.abort(); if (j.url) URL.revokeObjectURL(j.url); render(); cleanPicks(); },
+  });
+}
+
+// ---------------- photos, videos and files in a chat ----------------
+const bodyOf = (peer, f) => S.chats.get(peer)?.items.find(it => !it.del && it.body?.f === f)?.body;
+const itemOf = (peer, f) => S.chats.get(peer)?.items.find(it => !it.del && it.body?.f === f);
+const getFile = async (peer, body) => V.openBlob(S.pairs.get(peer).key, body.f, await S.B.files.get(body.f, F.isTemp(body)));
+const EXPIRED = "Videos and files stay on the server for 30 days, so this one is gone.";
+const videoHtml = (peer, b) => `<button class="vid" type="button" data-peer="${esc(peer)}" data-file="${esc(b.f)}" aria-label="Play video" style="${photoBox(b)}">${jpg(b.p) ? `<img alt="" draggable="false" src="${jpg(b.p)}">` : ""}<span class="pl">${ico("play")}</span><span class="vl">${b.d ? `${F.clock(b.d)}, ` : ""}${F.sizeText(Number(b.s) || 0)}</span></button>`;
+const fileHtml = (peer, it) => { const b = it.body, gone = F.isGone(it); return `<span class="file"><button class="fo" type="button" data-peer="${esc(peer)}" data-file="${esc(b.f)}">${docHtml(F.cleanName(b.n), Number(b.s) || 0)}</button>${gone ? "" : `<button class="fs" type="button" data-peer="${esc(peer)}" data-file="${esc(b.f)}" aria-label="Save to phone">${ico("down")}</button>`}</span>`; };
+function mediaHtml(peer, it, words) {
+  const b = it.body, cap = b.c ? `<span class="cap">${words(b.c)}</span>` : "";
+  if (b.t === "video") return videoHtml(peer, b) + cap;
+  if (b.t === "file") return fileHtml(peer, it) + cap;
+  if (b.t === "voice") return voiceHtml(peer, b);
+  return (photoUrls.has(b.f)
+    ? `<img class="ph-img" alt="Photo" draggable="false" data-id="${esc(b.f)}" src="${photoUrls.get(b.f)}" style="${photoBox(b)}">`
+    : `<button class="ph" type="button" data-photo="${esc(b.f)}" data-mime="${esc(b.m)}" style="${photoBox(b)}">${photoFailed.has(b.f) ? "Photo · tap to retry" : "Loading photo…"}</button>`) + cap;
+}
 const photoUrls = new Map(); // fileId -> object URL of a photo already opened
 const photoLoads = new Set(), photoFailed = new Set();
-$("attach").addEventListener("click", () => { pickPeer = S.open; startPick(); $("photo-file").click(); });
-$("camera").addEventListener("click", () => { pickPeer = S.open; startPick(); $("photo-cam").click(); });
-for (const i of ["photo-file", "photo-cam"]) $(i).addEventListener("cancel", endPick);
-$("photo-file").addEventListener("change", e => sendPhoto(e.target.files[0], e.target));
-$("photo-cam").addEventListener("change", e => sendPhoto(e.target.files[0], e.target));
-const sendPhoto = (file, input) => busySend(() => sendPhotoNow(file, input));
-async function sendPhotoNow(file, input) {
-  input.value = "";
-  const peer = pickPeer || S.open, p = peer && S.pairs.get(peer); pickPeer = null; endPick(); if (!p || !file) return;
-  // Nothing about a chat may show over Sudoku: a problem is reported after unlocking.
-  const fail = msg => { if (S.front) S.lateToast = msg; else toast(msg); };
-  try {
-    const smaller = S.settings.smaller !== false;
-    let bytes, mime = file.type, w, h;
-    if (smaller) {
-      // Redrawing the photo on a canvas drops its metadata (including location) and caps its size.
-      const img = await createImageBitmap(file);
-      const size = PH.fitSize(img.width, img.height);
-      const c = document.createElement("canvas"); c.width = size.w; c.height = size.h;
-      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, size.w, size.h); // JPEG has no transparency
-      g.drawImage(img, 0, 0, size.w, size.h);
-      img.close?.();
-      const blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.85));
-      if (!blob) throw new Error("Couldn't prepare that photo.");
-      bytes = new Uint8Array(await blob.arrayBuffer()); mime = "image/jpeg"; w = size.w; h = size.h;
-    } else {
-      bytes = new Uint8Array(await file.arrayBuffer());
-      const img = await createImageBitmap(file); w = img.width; h = img.height; img.close?.();
-    }
-    const fileId = rid();
-    const body = PH.photoBody({ fileId, mime, w, h, bytes: bytes.length });
-    await S.B.files.put(fileId, await V.sealBlob(p.key, fileId, bytes));
-    S.forceBottom = true;
-    await send(peer, withTimer(peer, body));
-  } catch (err) {
-    fail(err && err.message && /^(Only image|Files over|Couldn't prepare)/.test(err.message) ? err.message : "Couldn't send that photo. Try again.");
-  } finally { native("photoDone"); }
+// The last few videos and files opened, so playing one again doesn't download it again.
+const recent = new Map();
+async function recentFile(peer, body) {
+  if (recent.has(body.f)) return recent.get(body.f);
+  const bytes = await getFile(peer, body); recent.set(body.f, bytes);
+  while (recent.size > 3) recent.delete(recent.keys().next().value);
+  return bytes;
 }
+async function loading(el, fn) {
+  if (el.dataset.busy) return; el.dataset.busy = "1"; el.classList.add("busy");
+  try { await fn(); } finally { delete el.dataset.busy; el.classList.remove("busy"); for (const x of document.querySelectorAll(`[data-file="${CSS.escape(el.dataset.file)}"]`)) x.classList.remove("busy"); }
+}
+const openVideo = el => loading(el, async () => {
+  const { peer, file: id } = el.dataset, it = itemOf(peer, id); if (!it) return;
+  if (F.isGone(it)) return toast(EXPIRED, 4500);
+  try {
+    const bytes = await recentFile(peer, it.body); if (S.front || S.open !== peer) return;
+    stopPlay(); showViewer(id); const v = $("viewer-video"); v.hidden = false; $("viewer-img").hidden = true;
+    v.src = URL.createObjectURL(new Blob([bytes], { type: it.body.m })); await v.play().catch(() => {});
+  } catch { toast("Couldn't open this video. Check your connection and try again."); }
+});
+async function writeChunks(id, bytes) {
+  for (let i = 0; i < bytes.length; i += 98304) { if (native("saveChunk", id, V.b64e(bytes.subarray(i, i + 98304))) === false) throw new Error("write"); if (i % 1966080 === 0) await sleep(0); }
+}
+const openDoc = el => loading(el, async () => {
+  const { peer, file: id } = el.dataset, it = itemOf(peer, id); if (!it) return;
+  if (F.isGone(it)) return toast(EXPIRED, 4500);
+  try {
+    const bytes = await recentFile(peer, it.body); if (S.front || S.open !== peer) return;
+    const w = native("viewOpen", F.cleanName(it.body.n)); if (!w) return toast("Files open in the Android app.");
+    await writeChunks(w, bytes); startPick(); // looking at a file briefly isn't leaving
+    if (native("viewShow", w, it.body.m) === false) { endPick(); toast("No app on this phone opens this kind of file. You can still save it.", 4500); }
+  } catch { toast("Couldn't open this file. Check your connection and try again."); }
+});
+
 // Photos show by themselves as they come into view; a failed one waits for a tap.
 const photoWatch = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { photoWatch.unobserve(e.target); loadPhoto(e.target); } }, { rootMargin: "300px" });
 const photoButtons = id => [...document.querySelectorAll("#msgs .ph,#page .ph")].filter(b => b.dataset.photo === id);
@@ -1268,16 +1500,19 @@ function setZoom(z) {
   panX = Math.min(mx, Math.max(-mx, panX)); panY = Math.min(my, Math.max(-my, panY));
   drawZoom();
 }
-function openViewer(img) {
-  $("viewer-img").src = img.src; $("viewer").dataset.id = img.dataset.id;
-  touches.clear(); panX = panY = 0; setZoom(1);
+function showViewer(id) {
+  $("viewer").dataset.id = id; touches.clear(); panX = panY = 0; setZoom(1);
   $("viewer").hidden = false; $("draft").blur();
 }
-function closeViewer() { if ($("viewer").hidden) return; $("viewer").hidden = true; $("viewer-img").removeAttribute("src"); touches.clear(); }
+function openViewer(img) { $("viewer-img").src = img.src; $("viewer-img").hidden = false; showViewer(img.dataset.id || "face"); }
+function closeViewer() {
+  if ($("viewer").hidden) return; $("viewer").hidden = true; $("viewer-img").removeAttribute("src"); touches.clear();
+  const v = $("viewer-video"); v.hidden = true; if (v.getAttribute("src")) { v.pause(); URL.revokeObjectURL(v.src); v.removeAttribute("src"); v.load(); }
+}
 $("viewer-close").onclick = closeViewer;
 const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
 $("viewer").addEventListener("pointerdown", e => {
-  if (e.target.closest("button")) return;
+  if (e.target.closest("button,video")) return;
   if (!touches.size) moved = false;
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (touches.size === 2) { pinch = spread(); moved = true; }
@@ -1343,10 +1578,12 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("sheet").hidden)
 window.veilBack = () => {
   if (S.front) return SD.back();
   if (!$("viewer").hidden) { closeViewer(); return true; }
+  if (tray) { closeTray(); return true; }
   if (!$("setcode").hidden) { if (SC.mode !== "new" && SC.mode !== "update" && !SC.busy) $("setcode").hidden = true; return true; }
   if (S.inGame) { closeGame(); return true; }
   if (!$("sheet").hidden) { closeSheet(); return true; }
   if (!$("page").hidden) { pageGoBack(); return true; }
+  if (rec) { cancelVoice(); draw(); return true; }
   if (S.sel) { S.sel = null; render(); return true; }
   if (S.find) { closeFind(); return true; }
   if (S.edit) { stopEdit(); render(); return true; }
@@ -1371,7 +1608,7 @@ window.veilLeft = () => {
 };
 function leaveApp() {
   closeViewer();
-  cancelVoice();
+  cancelVoice(); stopPlay();
   SD?.pause();
   if (coverOn()) return frontOn(true); // leaving the app always returns to Sudoku
   $("shield").hidden = false;
@@ -1424,7 +1661,7 @@ function chatMenu(peer) {
   openSheet(`<h2>${esc(nameOf(peer))}</h2>${S.contacts.c[peer]?.e ? `<p class="muted small">${esc(S.contacts.c[peer].e)}</p>` : ""}
     <div class="acts-list" style="margin-top:8px">
       <button class="act" data-act="find">${ico("search")}<span>Search in this chat</span></button>
-      <button class="act" data-act="media">${ico("img")}<span>Photos, voice messages and links</span></button>
+      <button class="act" data-act="media">${ico("img")}<span>Photos, files and links</span></button>
       <button class="act" data-act="verify">${ico("shield")}<span>Verify security code<small>${isVerified(peer) ? "Verified" : "Not verified yet"}</small></span></button>
       <button class="act" data-act="ttl">${ico("timer")}<span>Disappearing messages<small>${esc(ttlName(c?.ttl || 0))}</small></span></button>
       ${hidden ? `<button class="act" data-act="unhide">${ico("eye")}<span>Unhide chat</span></button>` : `<button class="act" data-act="hide">${ico("eyeoff")}<span>Hide chat<small>Protect it with your secret PIN</small></span></button>`}
@@ -1450,7 +1687,7 @@ function msgMenu(el) {
   const peer = S.open, id = el.dataset.mid, from = el.dataset.from;
   const it = S.chats.get(peer)?.items.find(i => i.id === id && i.from === from); if (!it) return;
   el.classList.add("sel");
-  const mine = from === S.me, text = bodyText(it.body), plain = !["img", "voice"].includes(it.body?.t);
+  const mine = from === S.me, text = it.body?.c || bodyText(it.body), plain = it.body?.t === "text" || !!it.body?.c;
   const ps = S.chats.get(peer)?.peerState;
   const status = mine ? (S.pending.get(id) === "failed" ? "Not sent" : S.pending.get(id) ? "Sending" : ps && S.settings.receipts !== false && ps.rd >= it.ts ? "Read" : ps && ps.dl >= it.ts ? "Delivered" : "Sent") : "Received";
   const live = !it.del && !it.bad, key = keyOf(it), my = S.chats.get(peer)?.mine?.[key];
@@ -1462,7 +1699,7 @@ function msgMenu(el) {
       ${live && !S.pending.get(id) ? `<button class="act" data-act="fwd">${ico("fwd")}<span>Forward</span></button>` : ""}
       ${!it.del && !it.bad && plain ? `<button class="act" data-act="copy">${ico("copy")}<span>Copy text</span></button>` : ""}
       ${K.canEdit(it, S.me) && !S.pending.get(id) ? `<button class="act" data-act="edit">${ico("edit")}<span>Edit</span></button>` : ""}
-      ${live && it.body?.t === "img" ? `<button class="act" data-act="save">${ico("down")}<span>Save to phone<small>Goes to your gallery, outside this app</small></span></button>` : ""}
+      ${live && ["img", "video", "file"].includes(it.body?.t) && !F.isGone(it) ? `<button class="act" data-act="save">${ico("down")}<span>Save to phone<small>Goes to your ${it.body.t === "file" ? "Downloads" : "gallery"}, outside this app</small></span></button>` : ""}
       ${live ? `<button class="act" data-act="star">${ico("star")}<span>${S.marks.star[key] ? "Remove star" : "Star"}</span></button>` : ""}
       ${live ? `<button class="act" data-act="sel">${ico("sel")}<span>Select more</span></button>` : ""}
       <button class="act red" data-act="delme">${ico("trash")}<span>Delete for me<small>Stays on ${esc(nameOf(peer))}'s phone</small></span></button>
@@ -1474,7 +1711,7 @@ function msgMenu(el) {
     more: () => { $("rxs").classList.add("all"); $("rxs").innerHTML = [...K.EMOJI, ...K.MORE].map(rx).join(""); },
     fwd: () => { closeSheet(); forwardPage(peer, [it]); },
     edit: () => { closeSheet(); startEdit({ id, x: it.body.x || "" }); },
-    save: () => { closeSheet(); savePhoto(peer, it.body); },
+    save: () => { closeSheet(); saveFile(peer, it.body); },
     star: () => { closeSheet(); mark("star", key, S.marks.star[key] ? null : { p: peer, t: it.ts }); },
     sel: () => { closeSheet(); S.reply = null; stopEdit(); S.sel = new Set([key]); render(); },
     delme: () => { closeSheet(); mark("gone", key, Date.now()); },
@@ -1951,12 +2188,12 @@ function settingsSheet() {
   const notifyRows = pushOk ? `<div class="set-group">
       ${tog(s.notify !== false && nst === "on", "notify", "Notifications", nst === "on" ? "New messages show as “Your daily puzzle is ready”" : "Off in Android settings. Tap to turn on")}
     </div>` : "";
-  openSheet(`<div class="who-card"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span>${PROF ? "" : `<span class="muted small">${esc(S.account?.email || "")}</span>`}<span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
+  openSheet(`<div class="who-card"><button class="facebtn" type="button" data-act="face" aria-label="Change profile photo"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span>${ico("cam")}</span></button><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span>${PROF ? "" : `<span class="muted small">${esc(S.account?.email || "")}</span>`}<span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
     <div class="set-group">
       ${tog(s.receipts !== false, "receipts", "Read receipts", "If off, you won't send or see read ticks")}
       ${tog(s.online !== false, "online", "Online status & last seen", "Let people see when you're here, typing, and when you were last here. If off, you won't see theirs")}
       ${tog(s.secure !== false, "secure", "Block screenshots", "Hidden chats only. Normal chats and Sudoku can always be screenshotted")}
-      ${tog(s.smaller !== false, "smaller", "Send smaller copies", "Photos are resized to 1920 px and cleaned of location data before sending. Turn off to send full size")}
+      ${tog(s.smaller !== false, "smaller", "Send smaller copies", "Photos are resized to 1920 px, big videos are made smaller, and both are cleaned of location data. Turn off to send full size")}
       ${PROF ? "" : tog(!!s.lockOnOpen, "lock", "Require passcode to open", "Don't keep your keys on this phone")}
     </div>
     ${notifyRows}
@@ -2010,6 +2247,7 @@ function settingsSheet() {
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
     code: () => { closeSheet(); showSetCode("change"); },
     invcode: () => { closeSheet(); invitePage(); },
+    face: faceSheet,
     starred: () => { closeSheet(); starredPage(); },
     scheduled: () => { closeSheet(); scheduledPage(); },
     profile: () => { closeSheet(); profilePage(); },
@@ -2240,6 +2478,61 @@ async function react(peer, key, e) {
   save(P.doc(S.me, `${p.out}_r`), () => doc).catch(() => {});
 }
 
+// ---------------- profile photo ----------------
+// Each contact gets their own encrypted copy, next to the messages; the server and strangers never see it.
+const faceSent = new Map();
+async function openFace(p, peer, d) {
+  const key = `a|${p.inn}|${d.iv}`;
+  if (!S.dec.has(key)) { let a = ""; try { a = (await V.openMsg(p.key, { from: peer, tag: p.inn, id: "face", ts: d.ts }, d))?.a || ""; } catch {} S.dec.set(key, a); }
+  const uri = jpg(S.dec.get(key)); if (uri) S.faces.set(peer, uri); else S.faces.delete(peer);
+}
+async function shareFace(peer) {
+  const p = S.pairs.get(peer), f = S.face; if (!f || !p || !S.myReady || !isContact(peer) || S.contacts.blocked[peer]) return;
+  if (Math.max(S.myDocs.get(`${p.out}_a`)?.ts || 0, faceSent.get(peer) || 0) >= f.ts) return;
+  faceSent.set(peer, f.ts);
+  const doc = { tag: p.out, k: "a", ts: f.ts, ...(await V.sealMsg(p.key, { from: S.me, tag: p.out, id: "face", ts: f.ts }, { a: f.a })) };
+  if (S.face?.ts === f.ts) save(P.doc(S.me, `${p.out}_a`), () => doc).catch(() => faceSent.delete(peer));
+}
+const shareFaces = () => S.pairs.forEach((_, id) => shareFace(id));
+async function setFace(a) {
+  const ts = Math.max(Date.now(), (S.face?.ts || 0) + 1); S.face = { ts, a }; render(); shareFaces();
+  try { const set = await V.sealSet(S.keys.acctKey, [a]); if (S.face.ts === ts) await save(P.face(), () => ({ v: 1, ts, set })); } catch {} // save() has already told the person
+}
+function faceSheet() {
+  const has = !!S.face?.a;
+  openSheet(`<h2>Profile photo</h2><div class="ct" style="margin:6px 0 10px"><img class="av xl" src="${esc(avOf(S.me))}" alt=""></div><p class="muted" style="text-align:center">Only your contacts see it. It's encrypted for each of them.</p>
+    <div class="stack"><button class="btn pri" data-act="pickface">${has ? "Choose another photo" : "Choose a photo"}</button>${has ? `<button class="btn ghost" data-act="noface">Remove photo</button>` : ""}</div>`, {
+    pickface: () => { startPick(); $("face-file").click(); }, noface: () => { closeSheet(); setFace(""); toast("Photo removed"); },
+  });
+}
+$("face-file").addEventListener("cancel", endPick);
+$("face-file").addEventListener("change", async e => {
+  const file = e.target.files[0]; e.target.value = ""; endPick(); if (!file) return;
+  if (S.front) { S.lateToast = "Choose your profile photo again."; return; }
+  let img; try { img = await createImageBitmap(file); } catch { return toast("Couldn't open that photo."); }
+  if (S.front) return; closeSheet(); cropPage(img, file);
+});
+function cropPage(img, file) {
+  const url = URL.createObjectURL(file), side = Math.min(img.width, img.height); let z = 1, cx = img.width / 2, cy = img.height / 2;
+  openPage(`<div class="ptop">${pageBack}<h1>Move and zoom</h1></div><div class="crop" id="crop"><img alt="" draggable="false" src="${url}"><span></span></div>
+    <label class="zoom"><span class="muted">Zoom</span><input type="range" id="crop-z" min="1" max="4" step="0.01" value="1" aria-label="Zoom"></label>
+    <button class="btn pri" type="button" data-act="use">Use this photo</button>`, { use: async () => {
+      const c = document.createElement("canvas"), s = side / z; c.width = c.height = 320; const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 320, 320); g.drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 320, 320);
+      let a = ""; for (const q of [0.85, 0.7, 0.5, 0.3]) { const b = await new Promise(r => c.toBlob(r, "image/jpeg", q)); a = V.b64e(new Uint8Array(await b.arrayBuffer())); if (a.length < 40000) break; }
+      closePage(); setFace(a); toast("Your contacts will see your new photo");
+    } });
+  const box = $("crop"), pic = box.querySelector("img");
+  const put = () => {
+    const s = side / z / 2; cx = Math.min(img.width - s, Math.max(s, cx)); cy = Math.min(img.height - s, Math.max(s, cy));
+    const k = box.clientWidth * z / side; pic.style.width = `${img.width * k}px`; pic.style.height = `${img.height * k}px`; pic.style.transform = `translate(${box.clientWidth / 2 - cx * k}px,${box.clientWidth / 2 - cy * k}px)`;
+  };
+  let at = null; put();
+  box.addEventListener("pointerdown", e => { at = [e.clientX, e.clientY]; box.setPointerCapture(e.pointerId); });
+  box.addEventListener("pointermove", e => { if (!at) return; const k = box.clientWidth * z / side; cx -= (e.clientX - at[0]) / k; cy -= (e.clientY - at[1]) / k; at = [e.clientX, e.clientY]; put(); });
+  for (const t of ["pointerup", "pointercancel"]) box.addEventListener(t, () => { at = null; });
+  $("crop-z").oninput = e => { z = Number(e.target.value); put(); };
+}
+
 // ---------------- edit, reply, jump ----------------
 function replyTo(it) { stopEdit(); S.reply = { id: it.id, from: it.from, x: bodyText(it.body).replace(/\s+/g, " ").slice(0, 120) }; render(); $("draft").focus(); }
 function startEdit(o) {
@@ -2306,10 +2599,11 @@ function markText(x, q) {
   for (;;) { const j = low.indexOf(q, i); if (j < 0) break; out += esc(x.slice(i, j)) + `<mark>${esc(x.slice(j, j + q.length))}</mark>`; i = j + q.length; }
   return out + esc(x.slice(i));
 }
+const seek = it => (it.del || it.bad ? "" : it.body?.t === "text" ? String(it.body.x || "") : [it.body?.t === "file" ? it.body.n : "", it.body?.c].filter(Boolean).join(" ")).toLowerCase();
 const isText = it => !it.del && !it.bad && it.body?.t === "text";
 function searchAll(q) {
   const out = [];
-  for (const [peer, c] of S.chats) if (S.pairs.has(peer) && !isHid(peer)) for (const it of visibleItems(c)) if (isText(it) && String(it.body.x).toLowerCase().includes(q)) out.push({ peer, it, q });
+  for (const [peer, c] of S.chats) if (S.pairs.has(peer) && !isHid(peer)) for (const it of visibleItems(c)) if (seek(it).includes(q)) out.push({ peer, it, q });
   return out.sort((a, b) => b.it.ts - a.it.ts).slice(0, 40);
 }
 function hitHtml({ peer, it, q }) {
@@ -2320,7 +2614,7 @@ $("list").addEventListener("click", e => {
   const h = e.target.closest(".hit"); if (h) return openAt(h.dataset.peer, h.dataset.key);
   if (e.target.closest('[data-act="arch"]')) { S.inArch = !S.inArch; render(); }
 });
-const findHits = items => (S.find.q ? items.filter(it => isText(it) && String(it.body.x).toLowerCase().includes(S.find.q)).map(keyOf) : []);
+const findHits = items => (S.find.q ? items.filter(it => seek(it).includes(S.find.q)).map(keyOf) : []);
 function openFind() { stopEdit(); S.reply = null; S.find = { q: "", hits: [], i: 0 }; $("find-q").value = ""; draw(); $("find-q").focus(); }
 function closeFind() { S.find = null; S.forceBottom = true; draw(); $("msgs").scrollTop = $("msgs").scrollHeight; }
 const showHit = () => { const h = $("msgs").querySelector(".hit-now"); if (h) h.scrollIntoView({ block: "center" }); };
@@ -2379,17 +2673,18 @@ function forwardPage(from, items) {
   $("fw-q").oninput = e => { $("fw-list").innerHTML = rows(e.target.value.trim().toLowerCase()); };
 }
 async function forwardAll(from, items, to, names) {
-  const src = S.pairs.get(from), say = m => { if (S.front) S.lateToast = m; else toast(m); }; let failed = 0;
+  const say = m => { if (S.front) S.lateToast = m; else toast(m); }; let failed = 0;
   if (items.some(it => it.body.f)) toast("Forwarding…");
+  if (items.some(it => F.isGone(it))) { items = items.filter(it => !F.isGone(it)); failed++; }
   for (const it of items) {
     let bytes = null;
     // Each chat has its own key, so a photo or voice message is locked again for every person.
-    if (it.body.f) { try { bytes = await V.openBlob(src.key, it.body.f, await S.B.files.get(it.body.f)); } catch { failed++; continue; } }
+    if (it.body.f) { try { bytes = await getFile(from, it.body); } catch { failed++; continue; } }
     for (const peer of to) {
       const p = S.pairs.get(peer); if (!p) { failed++; continue; }
       try {
         let fid = null;
-        if (bytes) { fid = rid(); await S.B.files.put(fid, await V.sealBlob(p.key, fid, bytes)); }
+        if (bytes) { fid = rid(); await S.B.files.put(fid, await V.sealBlob(p.key, fid, bytes), { temp: F.isTemp(it.body) }); }
         await send(peer, withTimer(peer, K.forwardBody(it.body, fid)));
       } catch { failed++; }
     }
@@ -2397,18 +2692,19 @@ async function forwardAll(from, items, to, names) {
   say(failed ? "Some messages couldn't be forwarded. Check your connection and try again." : `Forwarded to ${names}`);
 }
 
-// ---------------- save a photo to the phone ----------------
-async function savePhoto(peer, body) {
-  const p = S.pairs.get(peer); let id = "";
+// ---------------- save to the phone ----------------
+async function saveFile(peer, body) {
+  let id = "";
   try {
-    const bytes = await V.openBlob(p.key, body.f, await S.B.files.get(body.f));
-    const name = `IMG_${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.${{ "image/png": "png", "image/webp": "webp", "image/gif": "gif" }[body.m] || "jpg"}`;
+    toast("Saving…"); const bytes = F.isTemp(body) ? await recentFile(peer, body) : await getFile(peer, body);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+    const name = body.t === "file" ? F.cleanName(body.n) : body.t === "video" ? `VID_${stamp}.${{ "video/webm": "webm", "video/quicktime": "mov", "video/3gpp": "3gp" }[body.m] || "mp4"}` : `IMG_${stamp}.${{ "image/png": "png", "image/webp": "webp", "image/gif": "gif" }[body.m] || "jpg"}`;
     id = native("saveOpen", name, body.m);
     if (!id) return toast("Saving needs Android 10 or newer.");
-    for (let i = 0; i < bytes.length; i += 98304) if (native("saveChunk", id, V.b64e(bytes.subarray(i, i + 98304))) === false) throw new Error("write");
+    await writeChunks(id, bytes);
     if (native("saveClose", id, true) === false) throw new Error("close");
-    toast("Saved to your gallery");
-  } catch (e) { console.warn("save", e); if (id) native("saveClose", id, false); toast("Couldn't save that photo. Try again."); }
+    toast(body.t === "file" ? "Saved to Downloads" : "Saved to your gallery");
+  } catch (e) { console.warn("save", e); if (id) native("saveClose", id, false); toast(`Couldn't save ${{ img: "that photo", video: "that video" }[body.t] || "that file"}. Try again.`); }
 }
 
 // ---------------- pages: starred, contact, shared ----------------
@@ -2421,24 +2717,23 @@ function starredPage(peer = null, up = null) {
 $("page").addEventListener("click", e => {
   const h = e.target.closest(".hit"); if (h?.dataset.key) return openAt(h.dataset.peer, h.dataset.key);
   if (h?.dataset.later) return laterMenu(h.dataset.later);
-  const ph = e.target.closest(".ph"); if (ph) return loadPhoto(ph);
-  const img = e.target.closest(".ph-img"); if (img) return openViewer(img);
-  const v = e.target.closest(".vp"); if (v) playVoice(v);
+  const av = e.target.closest(".av.xl"); if (av && S.faces.has(S.open)) return openViewer(av);
+  mediaTap(e);
 });
 const LINK = /https:\/\/[^\s<]+[^\s<.,;:!?)'"&]/g;
 function shared(peer) {
   const its = visibleItems(S.chats.get(peer)).filter(it => !it.del && !it.bad).reverse();
-  return { photos: its.filter(it => it.body?.t === "img"), voice: its.filter(it => it.body?.t === "voice"), links: its.filter(isText).flatMap(it => (String(it.body.x).match(LINK) || []).map(u => ({ it, u }))) };
+  return { photos: its.filter(it => it.body?.t === "img" || it.body?.t === "video"), files: its.filter(it => it.body?.t === "file"), voice: its.filter(it => it.body?.t === "voice"), links: its.flatMap(it => (String((isText(it) ? it.body.x : it.body?.c) || "").match(LINK) || []).map(u => ({ it, u }))) };
 }
-const thumb = (peer, b) => (photoUrls.has(b.f) ? `<img class="ph-img" alt="Photo" data-id="${esc(b.f)}" src="${photoUrls.get(b.f)}">` : `<button class="ph" type="button" aria-label="Photo" data-peer="${esc(peer)}" data-photo="${esc(b.f)}" data-mime="${esc(b.m)}"></button>`);
+const thumb = (peer, b) => (b.t === "video" ? videoHtml(peer, b) : photoUrls.has(b.f) ? `<img class="ph-img" alt="Photo" data-id="${esc(b.f)}" src="${photoUrls.get(b.f)}">` : `<button class="ph" type="button" aria-label="Photo" data-peer="${esc(peer)}" data-photo="${esc(b.f)}" data-mime="${esc(b.m)}"></button>`);
 const watchThumbs = () => { for (const b of $("page").querySelectorAll(".ph")) photoWatch.observe(b); };
 function contactPage(peer) {
-  const sh = shared(peer), n = sh.photos.length + sh.voice.length + sh.links.length, muted = K.isMuted(S.marks, peer), c = S.chats.get(peer), again = () => { if (S.pairs.has(peer) && S.open === peer) contactPage(peer); };
+  const sh = shared(peer), n = sh.photos.length + sh.files.length + sh.voice.length + sh.links.length, muted = K.isMuted(S.marks, peer), c = S.chats.get(peer), again = () => { if (S.pairs.has(peer) && S.open === peer) contactPage(peer); };
   const row = (act, icon, t, v, red) => `<button class="set-row ${red ? "red" : ""}" type="button" data-act="${act}">${ico(icon)}<span>${t}</span><small>${v}</small></button>`;
   openPage(`<div class="ptop">${pageBack}</div>
     <div class="ct"><img class="av xl" src="${esc(avOf(peer))}" alt=""><h1 class="ct-name">${esc(nameOf(peer))}</h1><p class="muted">${esc(S.online.has(peer) ? "Online" : lastSeen(peer) || S.contacts.c[peer]?.e || "End-to-end encrypted")}</p></div>
     <div class="quick"><button type="button" data-act="find">${ico("search")}Search</button><button type="button" data-act="mute">${ico("mute")}${muted ? "Unmute" : "Mute"}</button><button type="button" data-act="starred">${ico("star")}Starred</button></div>
-    <div class="set-group"><button class="set-row" type="button" data-act="media">${ico("img")}<span>Photos, voice messages and links</span><small>${n || "None"}</small></button>
+    <div class="set-group"><button class="set-row" type="button" data-act="media">${ico("img")}<span>Photos, files and links</span><small>${n || "None"}</small></button>
       ${sh.photos.length ? `<div class="strip grid">${sh.photos.slice(0, 4).map(it => thumb(peer, it.body)).join("")}</div>` : ""}</div>
     <div class="set-group">${row("ttl", "timer", "Disappearing messages", esc(ttlName(c?.ttl || 0)))}${row("verify", "shield", "Security code", isVerified(peer) ? "Verified" : "Not verified")}${row("clear", "broom", "Clear chat", "")}${row("block", "x", `Block ${esc(nameOf(peer))}`, "", true)}</div>`, {
     find: () => { closePage(); openFind(); },
@@ -2454,14 +2749,15 @@ function mediaPage(peer, tab = "photos", up = null) {
   const sh = shared(peer), months = new Map(), label = ts => new Date(ts).toLocaleDateString([], { month: "long", year: "numeric" });
   for (const it of sh.photos) { const k = label(it.ts); months.set(k, [...(months.get(k) || []), it]); }
   const none = t => `<div class="empty"><p>${t}</p></div>`;
-  const body = tab === "photos" ? [...months].map(([m, its]) => `<h2 class="hd">${esc(m)}</h2><div class="grid">${its.map(it => thumb(peer, it.body)).join("")}</div>`).join("") || none("Photos you share here will show up in this list.")
-    : tab === "voice" ? sh.voice.map(it => `<div class="lrow"><button class="vp" type="button" data-voice="${esc(it.body.f)}" data-mime="${esc(it.body.m)}" data-ms="${Number(it.body.d) || 0}">${esc(voiceLabel({ dataset: { ms: it.body.d } }))}</button><small>${it.from === S.me ? "You" : esc(nameOf(peer))}, ${esc(fmtList(it.ts))}</small></div>`).join("") || none("No voice messages yet.")
+  const body = tab === "photos" ? [...months].map(([m, its]) => `<h2 class="hd">${esc(m)}</h2><div class="grid">${its.map(it => thumb(peer, it.body)).join("")}</div>`).join("") || none("Photos and videos you share here will show up in this list.")
+    : tab === "files" ? sh.files.map(it => `<div class="lrow">${fileHtml(peer, it)}<small>${it.from === S.me ? "You" : esc(nameOf(peer))}, ${esc(fmtList(it.ts))}</small></div>`).join("") || none("No files yet.")
+    : tab === "voice" ? sh.voice.map(it => `<div class="lrow">${voiceHtml(peer, it.body)}<small>${it.from === S.me ? "You" : esc(nameOf(peer))}, ${esc(fmtList(it.ts))}</small></div>`).join("") || none("No voice messages yet.")
     : sh.links.map(({ it, u }) => `<div class="lrow">${linkify(u)}<small>${it.from === S.me ? "You" : esc(nameOf(peer))}, ${esc(fmtList(it.ts))}</small></div>`).join("") || none("No links yet.");
   openPage(`<div class="ptop">${pageBack}<h1>Shared</h1></div>
-    <div class="tabs" role="tablist">${[["photos", "Photos"], ["voice", "Voice"], ["links", "Links"]].map(([k, t]) => `<button role="tab" type="button" aria-selected="${k === tab}" data-act="tab" data-tab="${k}">${t}</button>`).join("")}</div>${body}`, {
+    <div class="tabs" role="tablist">${[["photos", "Photos"], ["files", "Files"], ["voice", "Voice"], ["links", "Links"]].map(([k, t]) => `<button role="tab" type="button" aria-selected="${k === tab}" data-act="tab" data-tab="${k}">${t}</button>`).join("")}</div>${body}`, {
     tab: b => mediaPage(peer, b.dataset.tab, up),
   });
-  pageUp = up; watchThumbs();
+  pageUp = up; watchThumbs(); drawPlay();
 }
 
 // ---------------- scheduled messages ----------------
@@ -2715,7 +3011,7 @@ function deleteProfileSheet() {
         if (inv.exists && inv.data().code) await S.B.invites.remove(inv.data().code).catch(() => {});
         for (const peer of Object.keys(S.contacts.c)) await db.doc(P.knockTo(peer)).delete().catch(() => {});
         for (const d of box.docs) await db.doc(P.doc(me, d.id)).delete();
-        for (const p of [P.push(), P.contacts(), P.settings(), P.vault(), P.guard(), P.reads(), P.invite(), P.more(), P.identity(), P.profile(me), P.marks(), `people/${me}`, `presence/${me}`]) await db.doc(p).delete();
+        for (const p of [P.push(), P.contacts(), P.settings(), P.vault(), P.guard(), P.reads(), P.invite(), P.more(), P.identity(), P.profile(me), P.marks(), P.face(), `people/${me}`, `presence/${me}`]) await db.doc(p).delete();
         await S.B.auth.remove(c.email, c.pass);
       } catch (e) {
         console.error(e); S.leaving = false; b.disabled = false; b.textContent = "Delete this profile";

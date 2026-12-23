@@ -83,13 +83,15 @@ const png = (w, h) => A.evaluate(([w, h]) => { const c = document.createElement(
 const big = Buffer.from(await png(2400, 1200), "base64");
 const file = { name: "p.png", mimeType: "image/png", buffer: big };
 // Photos show by themselves: nothing is tapped here.
+// Picking shows a preview first; Send sends it.
+const pickAndSend = async (p, f) => { await p.setInputFiles("#photo-file", f); await p.waitForSelector("#tray .stage img"); await p.click("#tray-send"); };
 const openLast = async p => {
   await p.waitForFunction(() => { const i = [...document.querySelectorAll("#msgs .ph, #msgs img.ph-img")].at(-1); return i && i.tagName === "IMG" && i.complete && i.naturalWidth > 0; }, null, { timeout: 8000 });
   return p.evaluate(() => { const i = [...document.querySelectorAll("#msgs img.ph-img")].at(-1); return [i.naturalWidth, i.naturalHeight]; });
 };
 
 await A.waitForTimeout(1600); const before = pings.length;
-await A.setInputFiles("#photo-file", file);
+await pickAndSend(A, file);
 assert.deepEqual(await openLast(B), [1920, 960], "received photo is the smaller copy");
 log("photo sent, shown without tapping, resized to 1920");
 
@@ -113,14 +115,14 @@ await B.fill("#draft", "nice"); await B.click("#send");
 await B.waitForFunction(() => document.querySelector("#msgs").textContent.includes("nice"));
 assert.equal(await B.locator("#msgs img.ph-img").count(), 1, "opened photo stays open when the chat redraws");
 await B.click("#chat-back");
-await A.setInputFiles("#photo-file", file);
+await pickAndSend(A, file);
 await B.waitForFunction(() => document.querySelector("#list .row[data-peer]").textContent.includes("Photo"), null, { timeout: 8000 });
 log("photo stays open; list preview says Photo");
 await B.click("#list .row[data-peer]");
 
 // opening the picker must not throw you back to Sudoku
 const chooser = A.waitForEvent("filechooser");
-await A.click("#attach"); await chooser;
+await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); await chooser;
 await A.evaluate(() => { window.veilPause(); window.veilResume(); });
 assert.ok(!(await isCovered(A)) && await A.isVisible("#composer"), "picking a photo keeps the chat open");
 await A.waitForTimeout(2000);
@@ -129,7 +131,7 @@ assert.ok(await isCovered(A), "leaving after the pick still returns to Sudoku");
 await A.evaluate(() => window.veilResume()); await unlock(A);
 await A.click("#list .row[data-peer]");
 const chooser2 = A.waitForEvent("filechooser");
-await A.click("#attach"); await chooser2;
+await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); await chooser2;
 await A.evaluate(() => { window.veilPause(); window.__skew += 3 * 60e3; window.veilResume(); });
 assert.ok(await isCovered(A), "away too long while picking returns to Sudoku");
 await unlock(A); await A.click("#list .row[data-peer]");
@@ -137,32 +139,33 @@ log("picker keeps the chat; leaving still covers");
 
 // pressing Home on top of the picker (reported by Android) switches to Sudoku at once
 const chooser3 = A.waitForEvent("filechooser");
-await A.click("#attach"); await chooser3;
+await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); await chooser3;
 await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
 assert.ok(await isCovered(A), "Home during a pick covers at once");
 await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
 // and staying away more than 20 seconds does too, without waiting for the return
 const chooser4 = A.waitForEvent("filechooser");
-await A.click("#attach"); await chooser4;
+await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); await chooser4;
 await A.evaluate(() => window.veilPause());
 await A.waitForTimeout(17000); assert.ok(!(await isCovered(A)), "still in the chat before 20 s");
 await A.waitForTimeout(5000); assert.ok(await isCovered(A), "covered after 20 s away");
 await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
 log("Home or 20 seconds away returns to Sudoku");
 
-// a photo picked after the app switched to Sudoku is still sent, without showing anything over it
+// a photo picked after the app switched to Sudoku waits, unseen, until its chat is opened again
 const sentBefore = await B.locator("#msgs .ph, #msgs img.ph-img").count();
 const late = A.waitForEvent("filechooser");
-await A.click("#attach"); const picker = await late;
+await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); const picker = await late;
 await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
-await picker.setFiles(file);
-await B.waitForFunction(n => document.querySelectorAll("#msgs .ph, #msgs img.ph-img").length === n + 1, sentBefore, { timeout: 10000 });
-assert.ok(await isCovered(A), "Sudoku stays on screen while it sends");
+await picker.setFiles(file); await A.waitForTimeout(800);
+assert.ok(await isCovered(A) && await A.isHidden("#tray"), "Sudoku stays on screen");
 assert.ok(!(await A.evaluate(() => document.querySelector("#toast").classList.contains("on"))), "no message over Sudoku");
-// and a problem with one is only reported after unlocking
 await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
+await A.waitForSelector("#tray .stage img"); await A.click("#tray-send");
+await B.waitForFunction(n => document.querySelectorAll("#msgs .ph, #msgs img.ph-img").length === n + 1, sentBefore, { timeout: 10000 });
+// and a problem with one is only reported after unlocking
 const late2 = A.waitForEvent("filechooser");
-await A.click("#attach"); const picker2 = await late2;
+await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); const picker2 = await late2;
 await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
 await picker2.setFiles({ name: "bad.png", mimeType: "image/png", buffer: Buffer.from("not a picture") });
 await A.waitForTimeout(1500);
@@ -170,7 +173,7 @@ assert.ok(!(await A.evaluate(() => document.querySelector("#toast").classList.co
 await A.evaluate(() => window.veilResume()); await unlock(A);
 await A.waitForFunction(() => document.querySelector("#toast").classList.contains("on") && /photo/i.test(document.querySelector("#toast").textContent), null, { timeout: 4000 });
 await A.click("#list .row[data-peer]");
-log("late photo sent from behind Sudoku; errors wait for unlock");
+log("late photo waits behind Sudoku; errors wait for unlock");
 
 // a long press on a photo gives the message menu, not the full-screen view
 const shotBox = await B.locator("#msgs img.ph-img").last().boundingBox();
@@ -197,7 +200,7 @@ await A.click("#chat-back"); await A.click("#btn-settings");
 await A.click('#sheet [data-act="smaller"]'); await A.evaluate(() => window.veilBack());
 await A.click("#list .row[data-peer]");
 const nOff = await B.locator("#msgs .ph, #msgs img.ph-img").count();
-await A.setInputFiles("#photo-file", file);
+await pickAndSend(A, file);
 await B.waitForFunction(n => document.querySelectorAll("#msgs .ph, #msgs img.ph-img").length === n + 1, nOff, { timeout: 8000 });
 assert.deepEqual(await openLast(B), [2400, 1200], "full size when smaller copies is off");
 log("full-size send with the setting off");
@@ -207,22 +210,22 @@ await A.evaluate(() => { window.__mic = "ask"; window.__asked = 0; window.VeilNa
 await A.click("#mic");
 assert.equal(await A.evaluate(() => window.__asked), 1, "Android is asked for the microphone");
 await A.evaluate(() => { window.veilPause(); window.__mic = "granted"; window.veilMic(true); window.veilResume(); });
-assert.ok(!(await isCovered(A)) && await A.isVisible("#composer") && (await A.$("#mic.rec")) === null, "chat stays open after the prompt");
+assert.ok(!(await isCovered(A)) && await A.isVisible("#composer") && await A.isHidden("#recbar"), "chat stays open after the prompt");
 await A.waitForTimeout(2000);
 log("microphone prompt handled");
 const voices = () => B.locator("#msgs .vp").count();
-await A.click("#mic"); await A.waitForSelector("#mic.rec"); await A.waitForTimeout(1200); await A.click("#mic");
+const recording = "#recbar:not([hidden])";
+await A.click("#mic"); await A.waitForSelector(recording); await A.waitForTimeout(4000); await A.click("#rec-send");
 await B.waitForSelector("#msgs .vp", { timeout: 8000 });
-await B.click("#msgs .vp");
-await B.waitForFunction(() => document.querySelector("#msgs .vp").textContent.includes("Playing"), null, { timeout: 5000, polling: 50 });
+await B.click("#msgs .vp-b"); await B.waitForSelector("#msgs .vp.on");
 log("voice message sent and plays");
-await A.click("#mic"); await A.waitForSelector("#mic.rec"); await A.waitForTimeout(600);
-await A.evaluate(() => { window.__skew += 125e3; }); await A.click("#mic");
+await A.click("#mic"); await A.waitForSelector(recording); await A.waitForTimeout(600);
+await A.evaluate(() => { window.__skew += 125e3; }); await A.waitForTimeout(300); await A.click("#rec-send");
 await B.waitForFunction(() => document.querySelectorAll("#msgs .vp").length === 2, null, { timeout: 8000 });
 log("a recording at the 2 minute limit is still sent");
-await A.click("#mic"); await A.waitForSelector("#mic.rec");
+await A.click("#mic"); await A.waitForSelector(recording);
 await A.waitForTimeout(400); await A.evaluate(() => window.veilPause());
-assert.ok((await A.$("#mic.rec")) === null, "leaving the app stops the recording");
+assert.ok(await A.isHidden("#recbar"), "leaving the app stops the recording");
 await A.waitForTimeout(1200);
 assert.equal(await voices(), 2, "an interrupted recording is not sent");
 log("leaving the app discards the recording");

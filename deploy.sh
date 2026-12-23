@@ -8,8 +8,8 @@ command -v firebase >/dev/null || npm i -g firebase-tools
 
 echo "==> 1 of 3: database and file rules"
 firebase deploy --only firestore:rules,storage --project "$PROJECT"
-echo "==> 2 of 3: letting the app download files"
-gcloud storage buckets update "gs://$PROJECT.firebasestorage.app" --cors-file=cors.json --project "$PROJECT"
+echo "==> 2 of 3: letting the app download files, and deleting videos and documents after 30 days"
+gcloud storage buckets update "gs://$PROJECT.firebasestorage.app" --cors-file=cors.json --lifecycle-file=lifecycle.json --project "$PROJECT"
 echo "==> 3 of 3: alerts and scheduled messages"
 PROJECT="$PROJECT" bash functions/deploy.sh
 echo

@@ -131,10 +131,14 @@ export function createMockBackend(slot = "") {
     watch: (id, cb) => docRef("presence/" + id).onSnapshot(s => cb(s.exists ? s.data() : null)),
   };
   // Stand-in for Firebase Storage: holds exactly the bytes the app uploads.
+  const where = (id, temp) => "mfile:" + (temp ? "chat-temp/" : "") + id;
   const files = {
-    async put(id, bytes) { await tick(20); let t = ""; for (let i = 0; i < bytes.length; i += 0x8000) t += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); localStorage.setItem("mfile:" + id, btoa(t)); },
-    async get(id) { await tick(20); const v = localStorage.getItem("mfile:" + id); if (v === null) throw err("not-found"); return Uint8Array.from(atob(v), c => c.charCodeAt(0)); },
-    async remove(id) { localStorage.removeItem("mfile:" + id); },
+    async put(id, bytes, { temp = false, onProgress = null } = {}) {
+      onProgress?.(0.4); await tick(20); if (window.__failPut) throw err("unavailable");
+      if (temp && bytes.length > 26 * 1024 * 1024) throw err("permission-denied");
+      let t = ""; for (let i = 0; i < bytes.length; i += 0x8000) t += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); localStorage.setItem(where(id, temp), btoa(t)); onProgress?.(1);
+    },
+    async get(id, temp = false) { await tick(20); const v = localStorage.getItem(where(id, temp)); if (v === null) throw err("not-found"); return Uint8Array.from(atob(v), c => c.charCodeAt(0)); },
   };
   return { auth, db, people, lookup, invites, later, presence, files, kind: "mock" };
 }

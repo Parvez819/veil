@@ -7,7 +7,7 @@ import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification,
   sendPasswordResetEmail, signOut, updateProfile, deleteUser,
 } from "firebase/auth";
-import { getStorage, ref as sref, uploadBytes, getBytes, deleteObject } from "firebase/storage";
+import { getStorage, ref as sref, uploadBytes, uploadBytesResumable, getBytes } from "firebase/storage";
 import { initializeFirestore, memoryLocalCache, doc, collection, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, limit, getDocs, getDocFromServer, runTransaction } from "firebase/firestore";
 
 const CODES = {
@@ -140,16 +140,21 @@ export function createBackend(config, slot = "") {
   // Encrypted attachments. Bytes are sealed on the device before they get here (see crypto.js).
   const MAX_BYTES = 100 * 1024 * 1024;
   const store = getStorage(app);
+  const where = (id, temp) => sref(store, (temp ? "chat-temp/" : "chat-files/") + id);
   const files = {
-    async put(fileId, bytes) {
+    // temp: videos and documents, which the server deletes after 30 days.
+    async put(fileId, bytes, { temp = false, signal = null, onProgress = null } = {}) {
       if (!cur()) throw { code: "invalid_argument", message: "Sign in first." };
       if (bytes.length > MAX_BYTES) throw { code: "invalid_argument", message: "File is over 100 MB." };
-      await uploadBytes(sref(store, "chat-files/" + fileId), bytes, { contentType: "application/octet-stream" }).catch(rethrow);
+      const to = where(fileId, temp), meta = { contentType: "application/octet-stream" };
+      if (bytes.length < 1024 * 1024) { await uploadBytes(to, bytes, meta).catch(rethrow); return; }
+      await new Promise((res, rej) => {
+        const task = uploadBytesResumable(to, bytes, meta);
+        signal?.addEventListener("abort", () => task.cancel(), { once: true });
+        task.on("state_changed", s => onProgress?.(s.bytesTransferred / s.totalBytes), rej, res);
+      }).catch(rethrow);
     },
-    async get(fileId) {
-      return new Uint8Array(await getBytes(sref(store, "chat-files/" + fileId), MAX_BYTES).catch(rethrow));
-    },
-    async remove(fileId) { await deleteObject(sref(store, "chat-files/" + fileId)).catch(rethrow); },
+    async get(fileId, temp = false) { return new Uint8Array(await getBytes(where(fileId, temp), MAX_BYTES).catch(rethrow)); },
   };
   return { auth: authApi, db, people, lookup, invites, later, presence, files, kind: "firebase" };
 }
