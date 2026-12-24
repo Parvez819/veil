@@ -484,6 +484,20 @@ function maybeAskNotify() {
     on: () => { closeSheet(); native("askNotify"); },
   });
 }
+// Sends a real alert to this phone through the server, and says which part isn't working if it doesn't go out.
+async function tryAlert() {
+  const t = native("pushToken");
+  if (!t) return toast("This phone isn't ready for alerts yet. Check your internet, then reopen the app.", 6000);
+  toast("Sending a test alert…", 15000);
+  S.pushSaved = null; await savePushToken(t);
+  if (!S.pushSaved) return toast("Couldn't register this phone. Check your internet connection and try again.", 6000);
+  let r;
+  try { r = await fetch(CONFIG.notifyUrl, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + await S.B.auth.idToken() }, body: JSON.stringify({ to: S.me }) }); }
+  catch { return toast("Couldn't reach the alert server. Check your internet connection and try again.", 6000); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(`The alert server needs an update (${r.status}).`, 6000);
+  toast(d.sent ? "Sent. “Your daily puzzle is ready” should show within a few seconds." : "The server couldn't reach this phone. Reopen the app and try again.", 6000);
+}
 // Hidden and blocked chats never notify. The phone keeps only salted hashes of these ids.
 let lastQuiet = null, lastNameFlag = null, lastMuted = null;
 function syncNative() {
@@ -2187,6 +2201,7 @@ function settingsSheet() {
   const pushOk = native("pushAvailable") === true, nst = pushOk ? native("notifyStatus") : "";
   const notifyRows = pushOk ? `<div class="set-group">
       ${tog(s.notify !== false && nst === "on", "notify", "Notifications", nst === "on" ? "New messages show as “Your daily puzzle is ready”" : "Off in Android settings. Tap to turn on")}
+      ${s.notify !== false && nst === "on" ? row("tryalert", "bell", "Send a test alert", "Checks that alerts reach this phone") : ""}
     </div>` : "";
   openSheet(`<div class="who-card"><button class="facebtn" type="button" data-act="face" aria-label="Change profile photo"><img class="av lg" src="${esc(avOf(S.me))}" alt=""><span>${ico("cam")}</span></button><span class="nm">${esc(S.names[S.me]?.name || S.account?.name || "You")}</span>${PROF ? "" : `<span class="muted small">${esc(S.account?.email || "")}</span>`}<span class="muted small">Key fingerprint · ${esc(fp)}</span></div>
     <div class="set-group">
@@ -2243,6 +2258,7 @@ function settingsSheet() {
       if (s.notify) { S.pushSaved = null; setupPush(); } else removePushToken();
       settingsSheet();
     },
+    tryalert: () => { closeSheet(); tryAlert(); },
     notifyName: () => { s.notifyName = s.notifyName === false; saveSettings(); syncNative(); settingsSheet(); },
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
     code: () => { closeSheet(); showSetCode("change"); },
@@ -2331,7 +2347,7 @@ function howSheet() {
 const coverOn = () => !!SD && D.hasCode();
 function frontOn(pausing = false) {
   if (!SD) return;
-  S.front = true;
+  S.front = true; native("setCovered", true); // the app stays quiet behind Sudoku, so the phone sends the alert
   if (!$("sheet").hidden) closeSheet();
   if (S.inGame) closeGame();
   if (S.vaultOpen || S.inVault) lockVault(true, true);
@@ -2346,7 +2362,7 @@ function frontOn(pausing = false) {
   if (!pausing) applySecure(); // when leaving the app, protection stays on until it comes back
 }
 function frontOff() {
-  S.front = false;
+  S.front = false; native("setCovered", false); native("clearNotifications");
   document.body.classList.remove("covered");
   SD.hide();
   applySecure(); setPresence(); render();
@@ -2415,7 +2431,7 @@ async function scKey(k) {
 $("setcode").addEventListener("click", e => { const b = e.target.closest(".sc-key"); if (b) scKey(b.dataset.k); });
 $("sc-cancel").onclick = () => { $("setcode").hidden = true; };
 // The loading screen names the messenger, so it starts hidden and only shows when there is no cover.
-if (coverOn() && GO === null) { S.front = true; document.body.classList.add("covered"); SD.show(); } else $("boot").hidden = false;
+if (coverOn() && GO === null) { S.front = true; native("setCovered", true); document.body.classList.add("covered"); SD.show(); } else $("boot").hidden = false;
 
 // ---------------- private marks ----------------
 // Pins, mutes, archive, stars and "delete for me" are only for this person. They are saved encrypted.

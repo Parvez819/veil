@@ -98,6 +98,11 @@ await run("6c. leaving the app shows Sudoku", async () => {
   check("nothing of the messenger is readable", !/Aanya|Messages|Veil/.test(txt), txt.slice(0, 80));
 });
 
+const lastCovered = p => p.evaluate(() => window.__native.calls.filter(c => c[0] === "setCovered").pop()?.[1]);
+await run("6c2. the phone is told when Sudoku is on top, so it sends the alert itself", async () => {
+  check("covered", await covered(B) && (await lastCovered(B)) === true);
+});
+
 await run("6d. messages stay silent behind Sudoku", async () => {
   const before = await B.textContent("#toast");
   await B.evaluate(() => { document.getElementById("toast").textContent = ""; });
@@ -152,6 +157,10 @@ await run("6g. Android back button in Sudoku", async () => {
   await B.click("#sd-new"); await B.click('#sd-sheet [data-level="easy"]'); await B.waitForSelector(".sd-board");
   check("back leaves the game for Sudoku home", (await B.evaluate(() => window.veilBack())) === true && await vis(B, "#sd-new"));
   check("back on Sudoku home lets the app close", (await B.evaluate(() => window.veilBack())) === false);
+});
+
+await run("6h1. what the phone was told", async () => {
+  const c = await covered(B); check("matches the screen", (await lastCovered(B)) === c); const told = await B.evaluate(() => window.__native.calls.filter(c => c[0] === "setCovered").map(c => c[1])); check("told both ways", told.includes(true) && told.includes(false)); check("opening clears the puzzle reminder", await B.evaluate(() => window.__native.calls.some(c => c[0] === "clearNotifications")));
 });
 
 await run("6h. reopening the app starts on Sudoku", async () => {

@@ -19,8 +19,8 @@ const nativeMock = () => { window.__native = { shared: [], secure: [], blank: []
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
 await ctx.addInitScript(nativeMock);
-const pings = [];
-await ctx.route("https://notify.test/**", async r => { const q = r.request(); pings.push({ auth: q.headers()["authorization"], body: q.postDataJSON() }); await r.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true,"sent":1}', headers: { "Access-Control-Allow-Origin": "*" } }); });
+const pings = []; let nextReply = null;
+await ctx.route("https://notify.test/**", async r => { const q = r.request(); pings.push({ auth: q.headers()["authorization"], body: q.postDataJSON() }); const n = nextReply; nextReply = null; if (n === "down") return r.abort(); await r.fulfill({ status: n?.status || 200, contentType: "application/json", body: n?.body || '{"ok":true,"sent":1}', headers: { "Access-Control-Allow-Origin": "*" } }); });
 const shot = (p, n) => p.screenshot({ path: `${SHOTS}/${n}.png` });
 const pin = async (p, d) => { for (const c of d) await p.click(`#sheet .key[data-k="${c}"]`); };
 
@@ -92,6 +92,18 @@ const pushDoc = await A.evaluate(() => { const k = Object.keys(localStorage).fin
 assert.ok(pushDoc && Object.values(pushDoc.devices).some(d => d.t.startsWith("fcm-token-")), "push token saved");
 assert.ok(pings.length >= 1 && /^Bearer mock-token-/.test(pings[0].auth) && typeof pings[0].body.to === "string", "notify ping sent");
 log("push token saved + notification ping sent");
+
+// Settings can prove that alerts work, and says plainly which part doesn't
+const openSettings = async () => { for (let i = 0; i < 4 && !(await A.isVisible("#btn-settings")); i++) { await A.evaluate(() => window.veilBack()); await A.waitForTimeout(150); } await A.click("#btn-settings"); };
+const toastHas = re => A.waitForFunction(r => new RegExp(r, "i").test(document.querySelector("#toast").textContent), re, { timeout: 6000 });
+const meId = await A.evaluate(() => sessionStorage.getItem("mock:uid"));
+await openSettings(); await A.click('#sheet [data-act="tryalert"]'); await toastHas("few seconds");
+assert.equal(pings.at(-1).body.to, meId, "the test alert goes to this person's own phone");
+for (const [reply, says] of [[{ status: 200, body: '{"ok":true,"sent":0}' }, "couldn't reach this phone"], [{ status: 400, body: '{"error":"to"}' }, "server"], [{ status: 500, body: '{}' }, "server"], ["down", "connection"]]) {
+  nextReply = reply; await openSettings().catch(() => {}); await A.click('#sheet [data-act="tryalert"]'); await toastHas(says);
+}
+await A.click("#list .row[data-peer]");
+log("test alert reports each kind of problem");
 
 // Rohan: message request
 await B.waitForSelector("#list .row[data-peer] .badge", { timeout: 15000 });

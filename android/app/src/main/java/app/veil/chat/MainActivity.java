@@ -60,6 +60,8 @@ public class MainActivity extends Activity {
     private static final String START = "https://" + HOST + "/www/index.html";
     private WebView web;
     static volatile boolean foreground = false;
+    /** True while the Sudoku screen hides the messenger. */
+    static volatile boolean covered = false;
     // Screenshots inside the app: blocked only while a hidden chat is open (set by the web side).
     private volatile boolean inAppSecure = false;
     // Recent-apps card: blank while messages are the screen (normal and hidden chats), normal for Sudoku.
@@ -631,6 +633,12 @@ public class MainActivity extends Activity {
             try { if (saving != null) getContentResolver().delete(saving, null, null); } catch (Exception ignored) { }
             savingTo = null;
             saving = null;
+        }
+
+        @JavascriptInterface
+        public boolean setCovered(boolean on) {
+            covered = on;
+            return true;
         }
 
         @JavascriptInterface

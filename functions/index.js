@@ -24,10 +24,11 @@ const DEAD_TOKEN = new Set([
 // Extra profiles have an address the app made up inside this project, so nobody can verify it by email.
 const trusted = (email, verified, project) => !!verified || String(email || "").endsWith(`@profiles.${project}.firebaseapp.com`);
 
-// Alerts one person's phones that "from" wrote to them.
+// Alerts one person's phones that "from" wrote to them. Someone alerting themselves is testing their own phone.
 async function push(from, to) {
+  const test = from === to;
   // Only between people who have already contacted each other (either direction).
-  const [k1, k2] = await Promise.all([
+  const [k1, k2] = test ? [{ exists: true }, { exists: true }] : await Promise.all([
     db.doc(`knock/${to}/from/${from}`).get(),
     db.doc(`knock/${from}/from/${to}`).get(),
   ]);
@@ -61,7 +62,7 @@ async function push(from, to) {
   const name = person.exists ? String(person.get("name") || "").slice(0, 60) : "";
   const result = await getMessaging().sendEach(targets.map(([, v]) => ({
     token: v.t,
-    data: { t: "msg", from, to, name }, // "to": which profile on that phone
+    data: { t: test ? "test" : "msg", from, to, name }, // "to": which profile on that phone
     android: { priority: "high", ttl: 24 * 3600 * 1000 },
   })));
 
@@ -95,7 +96,7 @@ functions.http("notify", async (req, res) => {
   try {
     const from = user.uid;
     const to = typeof req.body?.to === "string" ? req.body.to : "";
-    if (!UID.test(to) || to === from) return res.status(400).json({ error: "to" });
+    if (!UID.test(to)) return res.status(400).json({ error: "to" });
 
     const r = await push(from, to);
     return res.status(r.status || 200).json(r.error ? { error: r.error } : { ok: true, sent: r.sent });

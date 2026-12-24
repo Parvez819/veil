@@ -16,11 +16,14 @@ public class VeilMessagingService extends FirebaseMessagingService {
     @Override
     public void onMessageReceived(RemoteMessage msg) {
         Map<String, String> d = msg.getData();
-        if (d == null || !"msg".equals(d.get("t"))) return;
+        if (d == null) return;
+        if ("test".equals(d.get("t"))) { Notify.show(this, "", null); return; } // Settings > Send a test alert
+        if (!"msg".equals(d.get("t"))) return;
         String from = d.get("from");
         if (from == null || from.isEmpty()) return;
         String to = d.get("to");
-        if (MainActivity.foreground && Notify.isActive(this, to)) return; // the open app shows its own alert
+        // The open messenger shows its own alert. Behind Sudoku it can't, so the phone does.
+        if (MainActivity.foreground && !MainActivity.covered && Notify.isActive(this, to)) return;
         if (Notify.isQuiet(this, from, to)) return;       // hidden or blocked chat
         if (Notify.isMuted(this, from, to)) return;       // muted or archived chat
         Notify.show(this, from, d.get("name"));
