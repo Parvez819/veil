@@ -479,7 +479,7 @@ function maybeAskNotify() {
   if (native("pushAvailable") !== true || S.settings.notify === false || native("notifyStatus") !== "ask") return;
   if (!$("sheet").hidden) return setTimeout(maybeAskNotify, 5000);
   openSheet(`<span class="mailbox" style="margin:4px 0 12px">${ico("bell")}</span><h2>Know when friends message you</h2>
-    <p class="muted">You'll get an alert even when the app is closed. It looks like a Sudoku reminder, “Your daily puzzle is ready”, so it never shows who wrote or what they said. Hidden chats stay silent.</p>
+    <p class="muted">You'll get an alert even when the app is closed. It looks like a Sudoku reminder, “Your daily puzzle is ready”, so it never shows who wrote or what they said. Hidden chats alert the same way.</p>
     <div class="stack"><button class="btn pri" data-act="on">Turn on notifications</button><button class="btn ghost" data-act="close">Not now</button></div>`, {
     on: () => { closeSheet(); native("askNotify"); },
   });
@@ -498,16 +498,20 @@ async function tryAlert() {
   if (!r.ok) return toast(`The alert server needs an update (${r.status}).`, 6000);
   toast(d.sent ? "Sent. “Your daily puzzle is ready” should show within a few seconds." : `The server couldn't reach this phone${d.why ? ` (${String(d.why).replace("messaging/", "").slice(0, 60)})` : ""}. Reopen the app and try again.`, 6000);
 }
-// Hidden and blocked chats never notify. The phone keeps only salted hashes of these ids.
-let lastQuiet = null, lastNameFlag = null, lastMuted = null;
+// Blocked chats never notify. The phone keeps only salted hashes of these ids. Hidden chats alert like any
+// other, with the same Sudoku words. "Unseen" ones are hidden chats that are locked right now: nothing on
+// screen would show a new message, so the phone alerts even while Messages is open.
+let lastUnseen = null, lastQuiet = null, lastNameFlag = null, lastMuted = null;
 function syncNative() {
   if (!NATIVE || !S.vaultLoaded || !S.contactsLoaded) return;
-  const q = JSON.stringify([...new Set([...S.hidden, ...S.dhidden, ...Object.keys(S.contacts.blocked)])].sort());
+  const q = JSON.stringify(Object.keys(S.contacts.blocked).sort());
   if (q !== lastQuiet) { lastQuiet = q; native("setQuiet", q, S.me); }
+  const un = JSON.stringify([...(S.vaultOpen === "real" ? [] : S.hidden), ...(S.vaultOpen === "decoy" ? [] : S.dhidden)].sort());
+  if (un !== lastUnseen) { lastUnseen = un; native("setUnseen", un); }
   if (S.marksReady) {
     const now = Date.now(), out = {};
     for (const [id, t] of Object.entries(S.marks.mute)) if (t > now) out[id] = t;
-    for (const id of Object.keys(S.marks.arch)) out[id] = FOREVER;
+    for (const id of Object.keys(S.marks.arch)) if (!isHid(id)) out[id] = FOREVER; // hiding a chat takes it out of the archive
     const mu = JSON.stringify(out);
     if (mu !== lastMuted) { lastMuted = mu; native("setMuted", mu, S.me); }
   }
@@ -1933,7 +1937,7 @@ function openVault(mode) {
     save(P.guard(), () => JSON.parse(JSON.stringify(S.guard))).catch(() => {});
   }
   $("vault-alert").innerHTML = alert;
-  drawVault();
+  drawVault(); syncNative(); native("clearNotifications");
   if (S.open && !isHid(S.open)) closeChat();
 }
 function lockVault(quiet, keepSecure) {
@@ -1944,7 +1948,7 @@ function lockVault(quiet, keepSecure) {
   if (!keepSecure) applySecure(); // when minimizing, screenshot blocking stays on until Veil is back
   if (S.open && isHid(S.open)) closeChat();
   if (wasOpen && !quiet) toast("Hidden chats locked");
-  render();
+  syncNative(); render();
 }
 $("vault-lock").onclick = () => lockVault();
 $("vault-back").onclick = () => lockVault();
@@ -2006,7 +2010,7 @@ async function doUnhide(peer) {
   render(); toast(`${nameOf(peer)} is back in your chat list`);
 }
 function setupVault(pendingPeer) {
-  vaultSheet(`<h2>Hidden chats</h2><p class="muted">Keep conversations out of sight. They vanish from your list, search and alerts until you enter a secret PIN.</p>
+  vaultSheet(`<h2>Hidden chats</h2><p class="muted">Keep conversations out of sight. They vanish from your list and search until you enter a secret PIN. New messages still alert you, with the same Sudoku reminder as any other chat.</p>
     <div class="facts">
       <div>${ico("search")}<p><b>Open them secretly</b><span>Type your 4-digit PIN into the search bar, or press and hold the Veil logo.</span></p></div>
       <div>${ico("lock")}<p><b>They lock themselves</b><span>When you leave, switch apps, or after 90 seconds idle. Screenshots are blocked while they're open.</span></p></div>
@@ -2335,7 +2339,7 @@ function howSheet() {
       <div>${ico("shield")}<p><b>Impostor checks</b><span>Friends find you by verified email. Compare security codes in person; Veil warns you if a code ever changes.</span></p></div>
       <div>${ico("search")}<p><b>Hidden chats stay secret</b><span>The hidden list is encrypted too, and your PIN is never stored — only a keyed fingerprint of it.</span></p></div>
       <div>${ico("clock")}<p><b>Nothing decrypted is saved</b><span>Readable messages exist only in memory while Veil is open.</span></p></div>
-      <div>${ico("bell")}<p><b>Alerts that give nothing away</b><span>A new message shows as a Sudoku reminder, never a name or text. Hidden and blocked chats never alert.</span></p></div>
+      <div>${ico("bell")}<p><b>Alerts that give nothing away</b><span>A new message shows as a Sudoku reminder, never a name or text. Hidden chats use the same reminder. Blocked ones never alert.</span></p></div>
     </div>
     <p class="muted small" style="margin-top:14px"><b>Current limits:</b> keys don't rotate per message yet. Message times and who knocked first are visible to the server. Install Veil only from its official download link.</p>
     <div class="stack"><button class="btn ghost" data-act="close">Close</button></div>`);
@@ -3007,7 +3011,7 @@ async function openProfileKeys() {
 async function forgetProfile() {
   D.markGone(PROF); D.dropDoor(PROF); D.setLast("");
   await idb.del("prof:" + PROF);
-  if (S.me) { await idb.del("id:" + S.me); native("setQuiet", "[]", S.me); try { localStorage.removeItem("veil:dev:" + PROF); localStorage.removeItem(spinKey()); } catch {} }
+  if (S.me) { await idb.del("id:" + S.me); native("setQuiet", "[]", S.me); native("setUnseen", "[]"); try { localStorage.removeItem("veil:dev:" + PROF); localStorage.removeItem(spinKey()); } catch {} }
   location.reload();
 }
 

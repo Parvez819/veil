@@ -23,8 +23,9 @@ import java.util.Set;
 /**
  * Notification helper. The app presents itself as Sudoku, so a new message only ever shows
  * "Your daily puzzle is ready": no names, no counts, nothing about messages. Content stays
- * end-to-end encrypted. Hidden and blocked chats are kept on a "quiet" list that is stored
- * only as salted hashes on this phone, so they never produce a notification.
+ * end-to-end encrypted. Blocked chats are kept on a "quiet" list that is stored only as
+ * salted hashes on this phone, so they never produce a notification. Hidden chats do alert,
+ * with exactly the same words as any other chat.
  */
 final class Notify {
     static final String CHANNEL = "messages";
@@ -78,7 +79,7 @@ final class Notify {
         return sb.toString();
     }
 
-    /** Replaces one profile's quiet list (hidden + blocked contacts) from a JSON array of ids. */
+    /** Replaces one profile's quiet list (blocked contacts) from a JSON array of ids. */
     static void setQuiet(Context c, String json, String me) {
         Set<String> out = new HashSet<>();
         try {

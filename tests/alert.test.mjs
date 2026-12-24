@@ -26,3 +26,8 @@ test("a phone is only forgotten when Google says it's gone, not when our alert w
 test("the sender uses these rules", () => {
   const js = fs.readFileSync("functions/index.js", "utf8"); assert.match(js, /data: alertData\(/); assert.match(js, /isDead\(/);
 });
+test("the phone alerts for hidden chats, and stays silent only for blocked and muted ones", () => {
+  const java = fs.readFileSync("android/app/src/main/java/app/veil/chat/VeilMessagingService.java", "utf8");
+  assert.match(java, /foreground && !MainActivity\.covered && Notify\.isActive\(this, to\) && !MainActivity\.unseen\.contains\(from\)/);
+  const app = fs.readFileSync("web/app.js", "utf8"); assert.ok(!/Hidden (and blocked )?chats (never|stay silent)/.test(app), "no leftover promise that hidden chats are silent");
+});

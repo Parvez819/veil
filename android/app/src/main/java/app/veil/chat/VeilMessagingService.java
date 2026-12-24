@@ -22,9 +22,10 @@ public class VeilMessagingService extends FirebaseMessagingService {
         String from = d.get("by"); // not "from": Google keeps that word for itself
         if (from == null || from.isEmpty()) return;
         String to = d.get("to");
-        // The open messenger shows its own alert. Behind Sudoku it can't, so the phone does.
-        if (MainActivity.foreground && !MainActivity.covered && Notify.isActive(this, to)) return;
-        if (Notify.isQuiet(this, from, to)) return;       // hidden or blocked chat
+        // The open messenger shows its own alert. Behind Sudoku it can't, nor for a
+        // hidden chat that is locked, so the phone does.
+        if (MainActivity.foreground && !MainActivity.covered && Notify.isActive(this, to) && !MainActivity.unseen.contains(from)) return;
+        if (Notify.isQuiet(this, from, to)) return;       // blocked chat
         if (Notify.isMuted(this, from, to)) return;       // muted or archived chat
         Notify.show(this, from, d.get("name"));
     }

@@ -62,6 +62,8 @@ public class MainActivity extends Activity {
     static volatile boolean foreground = false;
     /** True while the Sudoku screen hides the messenger. */
     static volatile boolean covered = false;
+    /** Hidden chats that are locked right now, so the open messenger can't show their messages. Never stored. */
+    static volatile java.util.Set<String> unseen = java.util.Collections.emptySet();
     // Screenshots inside the app: blocked only while a hidden chat is open (set by the web side).
     private volatile boolean inAppSecure = false;
     // Recent-apps card: blank while messages are the screen (normal and hidden chats), normal for Sudoku.
@@ -633,6 +635,17 @@ public class MainActivity extends Activity {
             try { if (saving != null) getContentResolver().delete(saving, null, null); } catch (Exception ignored) { }
             savingTo = null;
             saving = null;
+        }
+
+        @JavascriptInterface
+        public boolean setUnseen(String json) {
+            java.util.Set<String> out = new java.util.HashSet<>();
+            try {
+                org.json.JSONArray a = new org.json.JSONArray(json);
+                for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
+            } catch (Exception ignored) { }
+            unseen = out;
+            return true;
         }
 
         @JavascriptInterface

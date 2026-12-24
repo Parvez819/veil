@@ -73,7 +73,7 @@ The Firebase web config is a public identifier, not a secret. Access is controll
 
 ## Push notifications (one time)
 
-Alerts look like a Sudoku reminder ("Your daily puzzle is ready"): no names, no message text. Hidden and blocked chats never alert.
+Alerts look like a Sudoku reminder ("Your daily puzzle is ready"): no names, no message text. Hidden chats alert with the same words; blocked, muted and archived chats never alert.
 
 1. Firebase console: upgrade the project to the **Blaze** plan (needed for the small server function; normal personal use stays inside the free monthly allowance) and set a **budget alert**.
 2. **Project Overview > Add app > Android**, package name `app.veil.chat`. Download `google-services.json` and put it at `android/app/google-services.json`. The next build includes notifications.

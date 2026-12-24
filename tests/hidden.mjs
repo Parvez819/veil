@@ -17,10 +17,10 @@ async function run(name, fn) { sec(name); try { await home(B); await fn(); } cat
 // Android bridge stand-in, plus a clock we can push forward (lockouts, auto-lock, search limits).
 const init = () => {
   const real = Date.now.bind(Date); window.__skew = 0; Date.now = () => real() + window.__skew;
-  window.__native = { secure: [], blank: [], quiet: [] };
+  window.__native = { secure: [], blank: [], quiet: [], unseen: [], muted: [] };
   window.VeilNative = { share: () => true, setSecure: b => { window.__native.secure.push(b); return true; }, setBlankRecents: b => { window.__native.blank.push(b); return true; }, openUrl: () => true, copy: () => true,
     version: () => "1.0.7", setBadge: () => true, pushAvailable: () => true, pushToken: () => "fcm-" + sessionStorage.getItem("mock:uid"),
-    notifyStatus: () => "on", askNotify: () => "on", openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; },
+    notifyStatus: () => "on", askNotify: () => "on", openNotifySettings: () => true, setQuiet: j => { window.__native.quiet.push(JSON.parse(j)); return true; }, setUnseen: j => { window.__native.unseen.push(JSON.parse(j)); return true; }, setMuted: j => { window.__native.muted.push(JSON.parse(j)); return true; },
     setNotifyName: () => true, clearNotifications: () => true, takeOpen: () => "", crash: () => { window.__native.crashed = (window.__native.crashed || 0) + 1; return true; }, keepScreenOn: () => true };
 };
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
@@ -105,6 +105,7 @@ log("setup: Rohan has chats with Aanya and Meera");
 B.setDefaultTimeout(8000);
 
 // ───────────────────────────── 1. choosing PINs ─────────────────────────────
+const quietNow = () => B.evaluate(() => window.__native.quiet.at(-1) || []), unseenNow = () => B.evaluate(() => window.__native.unseen.at(-1) || []);
 await run("1. set up hidden chats from Settings", async () => {
 await openSettingsVault(B);
 check("setup screen explains the feature", (await sheetH2(B)).includes("Hidden chats") && await vis(B, '#sheet [data-act="go"]'));
@@ -130,7 +131,8 @@ await key(B, "1357"); await B.waitForTimeout(500);
 L = await names(B);
 check("Aanya gone from the chat list", !has(L, "Aanya"), L.join(","));
 check("Meera still in the list", has(L, "Meera"));
-check("hidden chat is on the phone's silent list", (await B.evaluate(() => window.__native.quiet.at(-1) || [])).includes(AID));
+check("hidden chat is not silent: it alerts like any other", !(await quietNow()).includes(AID));
+check("the phone alerts even while Messages is open, as nothing on screen would show it", (await unseenNow()).includes(AID));
 await B.click("#btn-new"); await B.waitForSelector("#ppl");
 check("hidden chat not offered in New chat", !(await domText(B, "#ppl")).includes("Aanya"));
 await home(B);
@@ -164,13 +166,14 @@ check("hidden messages wiped from the page after locking", !(await domText(B, "#
 
 // ───────────────────────────── 4. new message while hidden ─────────────────────────────
 });
-await run("4. new message to a hidden chat stays silent", async () => {
+await run("4. new message to a hidden chat shows nothing inside the app", async () => {
 await A.fill("#draft", "secret-delta from Aanya"); await A.click("#send");
 await B.waitForTimeout(2500);
 check("no pop-up naming Aanya", !(await domText(B, "#toast")).includes("Aanya"));
 check("app title has no unread count", (await B.title()) === "Sudoku", await B.title());
 check("still not in the list", !has(await names(B), "Aanya"));
 await search(B, "1357");
+check("no phone alert while that space is open, the badge shows it", !(await unseenNow()).includes(AID));
 check("unread badge shows inside the vault", await B.isVisible('#vault-list .row:has-text("Aanya") .badge'));
 await lockV(B);
 
@@ -242,8 +245,9 @@ await lockV(B);
 await search(B, "1357"); V = await names(B, "#vault-list");
 check("real space shows Aanya, not Meera", has(V, "Aanya") && !has(V, "Meera"), V.join(","));
 await lockV(B);
-q = await B.evaluate(() => window.__native.quiet.at(-1) || []);
-check("both hidden chats are silent", q.includes(AID) && q.includes(CID));
+check("neither hidden chat is silent", !(await quietNow()).some(x => x === AID || x === CID));
+q = await unseenNow(); check("both alert while locked", q.includes(AID) && q.includes(CID));
+await search(B, "2468"); q = await unseenNow(); check("with the decoy open, the real one still alerts", q.includes(AID) && !q.includes(CID)); await lockV(B);
 await search(B, "2468"); await rowMenu(B, "Meera", "#vault-list"); await B.click('#sheet [data-act="unhide"]'); await B.waitForTimeout(500);
 await lockV(B);
 check("unhide from the decoy space brings Meera back", has(await names(B), "Meera"));
@@ -406,7 +410,7 @@ await run("18. turn off hidden chats", async () => {
 await openSettingsVault(B); await key(B, "8520"); await B.click('#sheet [data-act="off"]'); await B.waitForTimeout(600);
 L = await names(B);
 check("all chats back in the list", has(L, "Aanya") && has(L, "Meera"), L.join(","));
-check("nothing on the silent list", !(await B.evaluate(() => window.__native.quiet.at(-1) || [])).includes(AID));
+check("nothing left on either list", !(await quietNow()).includes(AID) && (await unseenNow()).length === 0);
 await openSettingsVault(B);
 check("Settings shows the setup screen again", await vis(B, '#sheet [data-act="go"]'));
 await home(B); await search(B, "8520");
