@@ -48,11 +48,11 @@ async function unlock(p) {
 }
 async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); await p.goto(BASE); return p; }
 async function signUp(p, name, email, pass, code) {
-  await p.waitForSelector("#welcome:not([hidden])"); await p.click("#go-create");
+  await p.waitForSelector("#welcome:not([hidden])"); await p.click("#go-create"); await p.waitForTimeout(150);
   await p.fill("#auth-name", name); await p.fill("#auth-email", email); await p.fill("#auth-pass", pass); await p.click("#auth-go");
   await p.waitForSelector("#verify:not([hidden])", { timeout: 25000 }).catch(async e => { console.log("sign-up stuck:", await p.evaluate(() => [...document.querySelectorAll("[id$=err], #auth-go")].map(x => x.id + ":" + x.textContent).join(" | "))); throw e; }); await p.evaluate(e => window.__mockVerify(e), email); await p.click("#verify-done");
-  await p.waitForSelector("#create:not([hidden])"); await p.fill("#passcode-new", code); await p.fill("#passcode-confirm", code); await p.click("#create-go");
-  await p.waitForSelector("#app:not([hidden])", { timeout: 30000 }).catch(async e => { console.log("stuck on:", await p.evaluate(() => [...document.querySelectorAll("body > *")].filter(e => !e.hidden && e.id).map(e => e.id + ":" + e.innerText.slice(0, 80)).join(" | "))); throw e; });
+  await p.waitForSelector("#create:not([hidden])"); await p.waitForTimeout(150); /* the app moves the cursor once, 60 ms in */ await p.fill("#passcode-new", code); await p.fill("#passcode-confirm", code); await p.click("#create-go");
+  await p.waitForSelector("#app:not([hidden])", { timeout: 30000 }).catch(async e => { console.log("stuck on:", await p.evaluate(() => [...document.querySelectorAll("body > *")].filter(e => !e.hidden && e.id).map(e => e.id + ":" + e.innerText.slice(0, 900)).join(" | "))); throw e; });
   await setCode(p, { aanya: "482916", rohan: "731942", meera: "593817" }[email.split("@")[0]]);
   await p.waitForTimeout(1800); if (await p.isVisible("#sheet")) await p.evaluate(() => window.veilBack()); // notification prompt
 }

@@ -52,7 +52,7 @@ async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e =>
 async function signUp(p, name, email, pass, code, shots) {
   await p.waitForSelector("#welcome:not([hidden])");
   if (shots) await shot(p, "s01-welcome");
-  await p.click("#go-create");
+  await p.click("#go-create"); await p.waitForTimeout(150);
   await p.fill("#auth-name", name); await p.fill("#auth-email", email); await p.fill("#auth-pass", pass);
   if (shots) await shot(p, "s02-signup");
   await p.click("#auth-go");
@@ -62,7 +62,7 @@ async function signUp(p, name, email, pass, code, shots) {
   await p.waitForFunction(() => document.querySelector("#verify-err").textContent.includes("Not verified"));
   await p.evaluate(e => window.__mockVerify(e), email);
   await p.click("#verify-done");
-  await p.waitForSelector("#create:not([hidden])");
+  await p.waitForSelector("#create:not([hidden])"); await p.waitForTimeout(150); /* the app moves the cursor once, 60 ms in */
   await p.fill("#passcode-new", code); await p.fill("#passcode-confirm", code);
   await p.click("#create-go");
   await p.waitForSelector("#app:not([hidden])", { timeout: 20000 });
