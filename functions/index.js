@@ -9,17 +9,13 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { delivery } from "./deliver.js";
+import { alertData, isDead } from "./alert.js";
 
 initializeApp();
 const db = getFirestore();
 const ORIGINS = new Set(["https://appassets.androidplatform.net"]);
 const MAX_PER_MINUTE = 30; // per sender
 const UID = /^[A-Za-z0-9]{10,128}$/;
-const DEAD_TOKEN = new Set([
-  "messaging/registration-token-not-registered",
-  "messaging/invalid-registration-token",
-  "messaging/invalid-argument",
-]);
 
 // Extra profiles have an address the app made up inside this project, so nobody can verify it by email.
 const trusted = (email, verified, project) => !!verified || String(email || "").endsWith(`@profiles.${project}.firebaseapp.com`);
@@ -57,19 +53,21 @@ async function push(from, to) {
 
   const devices = phones.exists ? phones.get("devices") || {} : {};
   const targets = Object.entries(devices).filter(([, v]) => v && typeof v.t === "string" && v.t);
-  if (!targets.length) return { sent: 0 };
+  if (!targets.length) return { sent: 0, why: test ? "no-phone" : undefined };
 
   const name = person.exists ? String(person.get("name") || "").slice(0, 60) : "";
   const result = await getMessaging().sendEach(targets.map(([, v]) => ({
     token: v.t,
-    data: { t: test ? "test" : "msg", from, to, name }, // "to": which profile on that phone
+    data: alertData({ from, to, name }), // "to": which profile on that phone
     android: { priority: "high", ttl: 24 * 3600 * 1000 },
   })));
 
   const dead = {};
-  result.responses.forEach((r, i) => { if (r.error && DEAD_TOKEN.has(r.error.code)) dead[`devices.${targets[i][0]}`] = FieldValue.delete(); });
+  const why = result.responses.find(r => r.error)?.error.code || "";
+  if (why) console.error("alert refused", why, result.responses.find(r => r.error).error.message);
+  result.responses.forEach((r, i) => { if (r.error && isDead(r.error.code)) dead[`devices.${targets[i][0]}`] = FieldValue.delete(); });
   if (Object.keys(dead).length) await phones.ref.update(dead);
-  return { sent: result.successCount };
+  return { sent: result.successCount, why: test ? why : undefined };
 }
 
 functions.http("notify", async (req, res) => {
@@ -99,7 +97,7 @@ functions.http("notify", async (req, res) => {
     if (!UID.test(to)) return res.status(400).json({ error: "to" });
 
     const r = await push(from, to);
-    return res.status(r.status || 200).json(r.error ? { error: r.error } : { ok: true, sent: r.sent });
+    return res.status(r.status || 200).json(r.error ? { error: r.error } : { ok: true, sent: r.sent, why: r.why });
   } catch (e) {
     console.error("notify failed", e);
     return res.status(500).json({ error: "server" });

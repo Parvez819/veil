@@ -99,7 +99,7 @@ const toastHas = re => A.waitForFunction(r => new RegExp(r, "i").test(document.q
 const meId = await A.evaluate(() => sessionStorage.getItem("mock:uid"));
 await openSettings(); await A.click('#sheet [data-act="tryalert"]'); await toastHas("few seconds");
 assert.equal(pings.at(-1).body.to, meId, "the test alert goes to this person's own phone");
-for (const [reply, says] of [[{ status: 200, body: '{"ok":true,"sent":0}' }, "couldn't reach this phone"], [{ status: 400, body: '{"error":"to"}' }, "server"], [{ status: 500, body: '{}' }, "server"], ["down", "connection"]]) {
+for (const [reply, says] of [[{ status: 200, body: '{"ok":true,"sent":0,"why":"messaging/internal-error"}' }, "couldn't reach this phone .internal-error."], [{ status: 400, body: '{"error":"to"}' }, "server"], [{ status: 500, body: '{}' }, "server"], ["down", "connection"]]) {
   nextReply = reply; await openSettings().catch(() => {}); await A.click('#sheet [data-act="tryalert"]'); await toastHas(says);
 }
 await A.click("#list .row[data-peer]");

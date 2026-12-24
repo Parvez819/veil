@@ -19,7 +19,7 @@ public class VeilMessagingService extends FirebaseMessagingService {
         if (d == null) return;
         if ("test".equals(d.get("t"))) { Notify.show(this, "", null); return; } // Settings > Send a test alert
         if (!"msg".equals(d.get("t"))) return;
-        String from = d.get("from");
+        String from = d.get("by"); // not "from": Google keeps that word for itself
         if (from == null || from.isEmpty()) return;
         String to = d.get("to");
         // The open messenger shows its own alert. Behind Sudoku it can't, so the phone does.

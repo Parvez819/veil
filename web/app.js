@@ -496,7 +496,7 @@ async function tryAlert() {
   catch { return toast("Couldn't reach the alert server. Check your internet connection and try again.", 6000); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) return toast(`The alert server needs an update (${r.status}).`, 6000);
-  toast(d.sent ? "Sent. “Your daily puzzle is ready” should show within a few seconds." : "The server couldn't reach this phone. Reopen the app and try again.", 6000);
+  toast(d.sent ? "Sent. “Your daily puzzle is ready” should show within a few seconds." : `The server couldn't reach this phone${d.why ? ` (${String(d.why).replace("messaging/", "").slice(0, 60)})` : ""}. Reopen the app and try again.`, 6000);
 }
 // Hidden and blocked chats never notify. The phone keeps only salted hashes of these ids.
 let lastQuiet = null, lastNameFlag = null, lastMuted = null;
