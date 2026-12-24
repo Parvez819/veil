@@ -1247,7 +1247,7 @@ $("msgs").addEventListener("click", e => { if (!e.defaultPrevented) mediaTap(e);
 // Choosing something or answering Android's microphone prompt briefly takes the screen away from
 // the app, so it isn't treated as leaving straight away. It is as soon as the phone reports Home
 // or Recents, or after PICK_MS away. What was picked after that waits in its chat.
-const PICK_MS = 20 * 1000;
+const PICK_MS = 60 * 1000;
 let picking = 0, awayAt = 0, awayTimer = 0, shrinking = 0;
 const stopAway = () => { clearTimeout(awayTimer); awayTimer = 0; awayAt = 0; };
 const startPick = () => { stopAway(); picking = Date.now(); };

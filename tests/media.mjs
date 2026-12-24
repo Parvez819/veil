@@ -143,14 +143,14 @@ await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); await cho
 await A.evaluate(() => { window.veilPause(); window.veilLeft(); });
 assert.ok(await isCovered(A), "Home during a pick covers at once");
 await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
-// and staying away more than 20 seconds does too, without waiting for the return
+// and staying away more than a minute does too, without waiting for the return
 const chooser4 = A.waitForEvent("filechooser");
 await A.click("#attach"); await A.click('#sheet [data-act="photos"]'); await chooser4;
 await A.evaluate(() => window.veilPause());
-await A.waitForTimeout(17000); assert.ok(!(await isCovered(A)), "still in the chat before 20 s");
-await A.waitForTimeout(5000); assert.ok(await isCovered(A), "covered after 20 s away");
+await A.waitForTimeout(55000); assert.ok(!(await isCovered(A)), "still in the chat before 60 s");
+await A.waitForTimeout(7000); assert.ok(await isCovered(A), "covered after 60 s away");
 await A.evaluate(() => window.veilResume()); await unlock(A); await A.click("#list .row[data-peer]");
-log("Home or 20 seconds away returns to Sudoku");
+log("Home or 60 seconds away returns to Sudoku");
 
 // a photo picked after the app switched to Sudoku waits, unseen, until its chat is opened again
 const sentBefore = await B.locator("#msgs .ph, #msgs img.ph-img").count();
