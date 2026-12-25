@@ -39,6 +39,7 @@ body.covered>*:not(#sudoku){visibility:hidden!important}
 .sd-dim{padding:0 20px;display:flex;flex-direction:column;transition:opacity .2s}
 .sd-searching .sd-dim,.sd-searching #sd-new,.sd-searching .sd-tabs{opacity:.35;pointer-events:none}
 .sd-eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:500;margin:14px 4px 0}
+.sd-home{touch-action:none}
 .sd-title{font:400 64px/1 "Instrument Serif",Georgia,serif;letter-spacing:-.01em;margin:6px 4px 0}
 .sd-dcard{margin-top:24px;background:#141117;color:#F6F5F4;border-radius:24px;padding:20px 22px 18px;display:flex;flex-direction:column;gap:14px}
 .sd-dark .sd-dcard{background:#221E27}

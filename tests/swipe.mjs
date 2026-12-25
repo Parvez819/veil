@@ -126,6 +126,17 @@ await run("3. swiping on the board", async () => {
   await swipe(B, ".sd-board", N); check("and again after resuming", !(await covered(B)));
 });
 
+await run("3b. swiping on Sudoku's home page", async () => {
+  await toSudoku(B); await back(B); check("on the home page", await vis(B, ".sd-home"));
+  await swipe(B, ".sd-home", S); check("a wrong one does nothing", await covered(B) && await vis(B, ".sd-home") && !(await vis(B, "#sd-sheet")) && (await crashes(B)) === 0);
+  await swipe(B, ".sd-home", N); check("the right one opens messages", !(await covered(B)));
+  await toSudoku(B); await swipe(B, ".sd-home", N, { size: .5, dy: 120 }); check("also small, over the buttons", !(await covered(B)));
+  await toSudoku(B); await swipe(B, ".sd-home", N, { steps: 2 }); check("and fast", !(await covered(B)));
+  await toSudoku(B); await swipe(B, ".sd-home", N, { steps: 16, dx: -6, dy: -4 }); check("and slowly", !(await covered(B)));
+  await toSudoku(B); await B.tap("#sd-new"); check("a tap on a button still works", await vis(B, "#sd-sheet")); await swipe(B, ".sd-home", N); check("not under a menu", await covered(B)); await back(B);
+  await door(B, "731942"); check("holding the logo still works", !(await covered(B)));
+  await toSudoku(B); await B.click("#sd-continue"); await sleep(100);
+});
 await run("4. five wrong swipes pause swiping, never the code", async () => {
   await toSudoku(B);
   for (let i = 0; i < 5; i++) await swipe(B, ".sd-board", S, { steps: 3 });

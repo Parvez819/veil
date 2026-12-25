@@ -3221,7 +3221,7 @@ function waysPage() {
   pageUp = null;
   openPage(`<div class="ptop" data-ways>${pageBack}<h1>Ways in</h1></div>
     <h2 class="wih">Open messages</h2>
-    <div class="set-group">${hold("Hold the Sudoku logo", "Then type your 6-digit code")}${tog(has, "sw", "Swipe on the board", "Draw your shape on any open puzzle")}${has ? change("draw") : ""}</div>
+    <div class="set-group">${hold("Hold the Sudoku logo", "Then type your 6-digit code")}${tog(has, "sw", "Swipe on Sudoku", "Draw your shape on Sudoku's home page or a puzzle")}${has ? change("draw") : ""}</div>
     <h2 class="wih">Open hidden chats</h2>
     <div class="set-group">${hold("Hold the Messages logo", "Then type your 4-digit PIN")}${tog(hid, "swHid", "Swipe across your chats", "Draw your shape on the chat list")}${hid ? change("drawHid") : ""}</div>
     <p class="muted small">Forgot a swipe? Hold the logo to get in, then draw a new one here.</p>`, {

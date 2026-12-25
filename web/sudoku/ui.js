@@ -1,6 +1,6 @@
 // The Sudoku app people see. Renders into #sudoku and keeps its own state on the phone.
 // The only link to the messenger is onDoor(text), called from the search bar that appears
-// after pressing and holding the logo, and onShape(points, area), a finger dragged over the board. Nothing here mentions messages or codes.
+// after pressing and holding the logo, and onShape(points, area), a finger dragged over the home page or the board. Nothing here mentions messages or codes.
 import { LEVELS, levelOf, newPuzzle, dailyPuzzle, PEERS } from "./engine.js";
 import { Game } from "./game.js";
 import { load, save } from "./store.js";
@@ -259,8 +259,9 @@ export function mountSudoku({ root, native = () => undefined, onDoor = () => {},
   function bindLogo() {
     const b = root.querySelector("#sd-logo");
     if (!b) return;
-    let t = 0;
-    b.addEventListener("pointerdown", () => { clearTimeout(t); t = setTimeout(() => { buzz(15); openSearch(); }, 650); });
+    let t = 0, at = null;
+    b.addEventListener("pointermove", e => { if (at && Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 12) clearTimeout(t); }); // moving isn't holding
+    b.addEventListener("pointerdown", e => { at = [e.clientX, e.clientY]; clearTimeout(t); t = setTimeout(() => { buzz(15); openSearch(); }, 650); });
     ["pointerup", "pointerleave", "pointercancel"].forEach(ev => b.addEventListener(ev, () => clearTimeout(t)));
     b.addEventListener("contextmenu", e => e.preventDefault());
   }
@@ -377,8 +378,8 @@ export function mountSudoku({ root, native = () => undefined, onDoor = () => {},
     }
   });
 
-  // A finger dragged over the board selects nothing and shows nothing.
-  follow(root, e => (st.view === "game" && !st.paused && !st.sheet ? e.target.closest(".sd-board") : null), onShape);
+  // A finger dragged over the board or the home page selects nothing and shows nothing.
+  follow(root, e => (st.sheet || st.searching ? null : st.view === "home" ? e.target.closest(".sd-home") : st.view === "game" && !st.paused ? e.target.closest(".sd-board") : null), onShape);
 
   // ---------- clock ----------
   setInterval(() => {
