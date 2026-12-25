@@ -162,7 +162,7 @@ await B.click("#vault-lock");
 assert.equal(await B.evaluate(() => window.__native.secure.at(-1)), false, "normal chats can be screenshotted");
 assert.equal(await B.evaluate(() => window.__native.blank.at(-1)), true, "recent-apps card is blank for messages");
 const quiet = await B.evaluate(() => window.__native.quiet.at(-1));
-assert.equal(quiet.length, 1, "hidden chat is on the phone's quiet list");
+assert.equal(quiet.length, 0, "hidden chats alert too, so only blocked ones are on the quiet list");
 log("hidden chat + screenshot blocking while vault open + hidden chat silenced");
 
 // minimizing from inside a hidden chat locks it and returns to the main list
