@@ -32,10 +32,13 @@ gcloud functions deploy notify --gen2 --runtime=nodejs22 --region="$REGION" --so
   --entry-point=notify --trigger-http "${OPEN[@]}" --service-account="$SA" \
   --memory=256Mi --max-instances=3 --quiet
 
+# The call relay's name and key, when they're saved in GitHub. Left as they are on the server otherwise.
+VARS="PROJECT=$PROJECT"
+if [ -n "${METERED_APP:-}" ] && [ -n "${METERED_SECRET:-}" ]; then VARS="^|^PROJECT=$PROJECT|METERED_APP=$METERED_APP|METERED_SECRET=$METERED_SECRET"; fi
 echo "==> Deploying the scheduled-message sender (about 2-4 minutes)"
 gcloud functions deploy later --gen2 --runtime=nodejs22 --region="$REGION" --source=. \
   --entry-point=later --trigger-http "${CLOSED[@]}" --service-account="$SA" \
-  --set-env-vars="PROJECT=$PROJECT" --memory=256Mi --max-instances=1 --timeout=55s --quiet
+  --update-env-vars="$VARS" --memory=256Mi --max-instances=1 --timeout=55s --format="value(state)" --quiet
 [ -n "${AUTO:-}" ] || gcloud functions add-invoker-policy-binding later --region="$REGION" --member="serviceAccount:$SA" --quiet >/dev/null
 
 echo "==> Setting the timer: once a minute"

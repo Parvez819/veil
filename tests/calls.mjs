@@ -12,7 +12,7 @@ async function run(name, fn) { section = name; console.log("▶", name); try { a
 const init = () => {
   const real = Date.now.bind(Date); window.__skew = 0; Date.now = () => real() + window.__skew;
   window.__native = { calls: [], crashed: 0 }; window.__pcs = [];
-  const R = window.RTCPeerConnection; window.RTCPeerConnection = class extends R { constructor(c) { super({ ...c, iceServers: [] }); window.__pcs.push(this); } };
+  const R = window.RTCPeerConnection; window.RTCPeerConnection = class extends R { constructor(c) { const turn = (c?.iceServers || []).filter(x => x.username); super(localStorage.getItem("relayOnly") ? { ...c, iceServers: turn, iceTransportPolicy: "relay" } : { ...c, iceServers: [] }); this.turn = turn; window.__pcs.push(this); } };
   window.VeilNative = new Proxy({}, { get: (_, fn) => (...a) => {
     window.__native.calls.push([fn, ...a]);
     if (fn === "crash") { window.__native.crashed++; return true; }
@@ -22,8 +22,8 @@ const init = () => {
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
 await ctx.addInitScript(init);
-const alerts = [];
-await ctx.route("https://notify.test/**", r => { let d = {}; try { d = r.request().postDataJSON() || {}; } catch {} alerts.push(d); r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, sent: 1, ring: d.kind === "ring" }), headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } }); });
+const alerts = []; let passes = [];
+await ctx.route("https://notify.test/**", r => { let d = {}; try { d = r.request().postDataJSON() || {}; } catch {} alerts.push(d); r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(d.relay ? { ok: true, ice: passes } : { ok: true, sent: 1, ring: d.kind === "ring" }), headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } }); });
 async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); p.setDefaultTimeout(8000); await p.goto(BASE); return p; }
 
 const vis = (p, s) => p.isVisible(s);
@@ -145,6 +145,18 @@ await run("9. hidden chats ring without a name", async () => {
   await B.click('#call [data-act="answer"]'); await talking(B); await B.click('#call [data-act="msg"]'); check("Message doesn't open the hidden chat", await vis(B, "#callbar") && !(await vis(B, "#composer")) && !(await B.textContent("#callbar")).includes("Aanya"));
   await B.click("#btn-settings"); await B.click('#sheet [data-act="calls"]'); check("nor does the list of calls", !(await B.textContent("#page")).includes("Aanya")); await back(B);
   await B.fill("#search-pin", "4071"); await sleep(1300); check("with the PIN the name shows", (await B.textContent("#callbar")).includes("Aanya")); await A.click('#call [data-act="end"]'); await over(A); await over(B); await B.evaluate(() => document.querySelector("#vault-lock").click());
+});
+await run("9b. phones that can't reach each other go through the relay", async () => {
+  let Turn; try { Turn = require("/tmp/turn/node_modules/node-turn"); } catch { return console.log("   (skipped: npm i node-turn in /tmp/turn to run a relay here)"); }
+  const ip = Object.values((await import("node:os")).networkInterfaces()).flat().find(i => i.family === "IPv4" && !i.internal).address;
+  const server = new Turn({ listeningPort: 34780, listeningIps: [ip], relayIps: [ip], authMech: "long-term", credentials: { pass1: "word1" }, realm: "t", debugLevel: "OFF" }); server.start();
+  await A.evaluate(() => localStorage.setItem("relayOnly", "1")); alerts.length = 0;
+  await A.click("#chat-call"); await incoming(B); await B.click('#call [data-act="answer"]'); await sleep(6000); check("without a pass there's no way through", !/^\d/.test(await line(A)) && alerts.some(a => a.relay === true)); await A.click('#call [data-act="end"]').catch(() => {}); await over(A); await over(B);
+  passes = [{ urls: [`turn:${ip}:34780?transport=udp`], username: "pass1", credential: "word1" }];
+  await A.click("#chat-call"); await incoming(B); await B.click('#call [data-act="answer"]'); check("with one they talk", await talking(A) && await talking(B)); check("and hear each other", await heard(A) > 5 && await heard(B) > 5);
+  check("the sound really goes through the relay", await A.evaluate(async () => { let ok = false; const st = await window.__pcs.at(-1).getStats(); st.forEach(s => { if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") ok ||= st.get(s.localCandidateId)?.candidateType === "relay"; }); return ok; }));
+  const n = alerts.filter(a => a.relay).length; await A.click('#call [data-act="end"]'); await over(A); await over(B); await A.click("#chat-call"); await incoming(B); await A.click('#call [data-act="end"]'); await over(A); await over(B); check("the pass is kept, not asked for every time", alerts.filter(a => a.relay).length === n);
+  await A.evaluate(() => localStorage.removeItem("relayOnly")); server.stop();
 });
 await run("10. nobody is there", async () => {
   await B.close(); await A.click("#chat-call"); await sleep(3000); check("keeps calling, not 'ringing'", (await line(A)) === "Calling"); await A.click('#call [data-act="end"]'); await over(A);

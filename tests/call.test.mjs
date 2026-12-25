@@ -90,3 +90,9 @@ test("what stays in the chat reads right for both people, and in older versions"
   assert.equal(C.describe(no, true).line, "Declined"); assert.equal(C.describe(busy, true).line, "On another call"); assert.equal(C.describe(busy, false).missed, true);
   assert.equal(C.clock(252), "4:12"); assert.equal(C.clock(3725), "1:02:05"); assert.equal(C.long(3600), "1 hr"); assert.equal(C.long(45), "45 sec");
 });
+test("waits for a way through the network, and goes on without one", async () => {
+  const p = pair(); let give; const slow = C.createCall({ id: "c9", role: "a", RTC, now: p.k.now, wait: p.k.wait, stop: p.k.stop, mic: async () => stream(), on() {}, post() {}, ice: () => new Promise(r => { give = r; }) });
+  RTC.all = []; slow.call(); await settle(); assert.equal(RTC.all.length, 0); give([{ urls: "turn:x" }]); await settle(); assert.deepEqual(RTC.all[0].cfg.iceServers, [{ urls: "turn:x" }]);
+  const q = C.createCall({ id: "c8", role: "a", RTC, now: p.k.now, wait: p.k.wait, stop: p.k.stop, mic: async () => stream(), on() {}, post() {}, ice: async () => { throw new Error("no"); } }); RTC.all = []; await q.call(); assert.deepEqual(RTC.all[0].cfg.iceServers, []);
+  let g2; const s = stream(), end = C.createCall({ id: "c7", role: "a", RTC, now: p.k.now, wait: p.k.wait, stop: p.k.stop, mic: async () => s, on() {}, post() {}, ice: () => new Promise(r => { g2 = r; }) }); RTC.all = []; end.call(); await settle(); end.end(); g2([]); await settle(); assert.equal(RTC.all.length, 0, "cancelled meanwhile: nothing opens"); assert.ok(s.t.stopped);
+});

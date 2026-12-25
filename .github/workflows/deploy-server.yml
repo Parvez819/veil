@@ -43,6 +43,9 @@ jobs:
           gcloud config set project "$PROJECT" --quiet
 
       - name: Update the server
+        env:
+          METERED_APP: ${{ secrets.METERED_APP }}
+          METERED_SECRET: ${{ secrets.METERED_SECRET }}
         run: AUTO=1 bash deploy.sh
 
       - name: Sign out

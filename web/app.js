@@ -3011,6 +3011,20 @@ const pageBack = `<button class="ibtn back" type="button" data-act="back" aria-l
 // The sound goes straight from phone to phone. What the phones need to find each other is sealed with the
 // chat's own key and left as one note in the caller's or answerer's outbox (call.js says what's in it).
 const ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];
+// Some networks don't let two phones reach each other. The server then gives a pass for a relay, which only
+// passes on the sealed sound. Asked for when a call starts; a call goes ahead without it if it's slow.
+const relay = { at: 0, ice: [], asking: null };
+function askRelay() {
+  if (relay.ice.length && Date.now() - relay.at < 12 * 3600e3) return Promise.resolve(relay.ice);
+  relay.asking ||= (async () => {
+    const r = await fetch(CONFIG.notifyUrl, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + await S.B.auth.idToken() }, body: '{"relay":true}' });
+    const d = r.ok ? await r.json() : null;
+    if (Array.isArray(d?.ice)) { relay.ice = d.ice; relay.at = Date.now(); }
+    return relay.ice;
+  })().catch(() => relay.ice).finally(() => { relay.asking = null; });
+  return Promise.race([relay.asking, sleep(3000).then(() => relay.ice)]);
+}
+const findIce = async () => [...ICE, ...(CONFIG.notifyUrl ? await askRelay() : [])];
 const callSeen = new Map(), callDone = new Set(), callNote = new Map(); // note last seen / calls that are over / call my note is about
 let callUi = null, noteQ = Promise.resolve(), postQ = Promise.resolve(), callTs = 0, micWait = null, callTick = 0, ringback = null;
 const ringMode = () => (["quiet", "off"].includes(S.settings.ring) ? S.settings.ring : "puzzle");
@@ -3070,7 +3084,7 @@ function ensureMic() {
 function newCall(peer, id, role) {
   const k = { id, peer, role, min: false, spk: false, rang: null };
   k.eng = CA.createCall({
-    id, role, RTC: RTCPeerConnection, ice: ICE, mic: getMic,
+    id, role, RTC: RTCPeerConnection, ice: findIce, mic: getMic,
     post: b => { postCall(peer, b); if (role === "a" && b.s === "ring" && !k.rang) k.rang = alertCall(peer, "ring", id); },
     play: s => { const a = $("call-audio"); a.srcObject = s; a.play().catch(() => {}); },
     on: (st, why) => { if (st === "over") return callOver(k, why); toneOn(st === "ringing"); if (st === "up") native("callUp"); drawCall(); },
@@ -3089,6 +3103,7 @@ async function startCall(peer) {
 }
 function ringIn(peer, b) {
   const k = newCall(peer, b.c, "b");
+  askRelay(); // ready by the time it's answered
   k.eng.got(b); k.eng.ring(); ringNow(); drawCall();
 }
 // While the app is in front it rings itself. Behind Sudoku, or in the background, the phone shows the puzzle alert.

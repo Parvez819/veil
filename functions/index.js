@@ -9,6 +9,7 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { delivery } from "./deliver.js";
+import * as relay from "./relay.js";
 import { alertData, callData, CALL_ID, isDead } from "./alert.js";
 
 initializeApp();
@@ -95,6 +96,10 @@ functions.http("notify", async (req, res) => {
 
   try {
     const from = user.uid;
+    if (req.body?.relay === true) { // a phone about to call, or being called
+      const s = await db.doc("relay/now").get();
+      return res.json({ ok: true, ice: relay.current(s.exists ? s.data() : null, Date.now()) });
+    }
     const to = typeof req.body?.to === "string" ? req.body.to : "";
     if (!UID.test(to)) return res.status(400).json({ error: "to" });
 
@@ -108,6 +113,17 @@ functions.http("notify", async (req, res) => {
     return res.status(500).json({ error: "server" });
   }
 });
+
+// Keeps a working pass for the call relay ready. Without the two settings, calls simply go without a relay.
+async function keepRelay() {
+  const app = process.env.METERED_APP, key = process.env.METERED_SECRET, now = Date.now();
+  if (!app || !key) return;
+  const ref = db.doc("relay/now"), snap = await ref.get(), state = snap.exists ? snap.data() : {};
+  if (!relay.due(state, now)) return;
+  await ref.set({ ...state, tried: now });
+  const pass = await relay.newPass({ app, key, now });
+  await ref.set({ list: [pass, ...(state.list || [])].slice(0, 2), tried: now });
+}
 
 // Sends scheduled messages that are due. Google Cloud Scheduler calls this once a minute; nobody else can.
 // Each message is moved in one transaction, so it can't be sent twice or sent after its writer cancelled it.
@@ -134,5 +150,6 @@ functions.http("later", async (req, res) => {
       if (trusted(user.email, user.emailVerified, project)) await push(user.uid, to).catch(e => console.warn("alert failed", e?.code || e));
     } catch (e) { console.error("scheduled message failed", e?.code || e); } // stays in place for the next minute
   }
+  await keepRelay().catch(e => console.error("relay", String(e?.message || e).slice(0, 80)));
   return res.json({ ok: true, sent });
 });

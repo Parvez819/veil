@@ -1,6 +1,6 @@
 // One call between two people, seen from one phone. The sound goes straight from phone to phone (WebRTC).
 // This file only decides what happens when; the app gives it a way to post sealed notes to the other phone
-// (post), the microphone (mic) and the browser's connection class (RTC). Notes replace each other, so each
+// (post), the microphone (mic), the browser's connection class (RTC) and helpers for finding a way (ice). Notes replace each other, so each
 // one carries everything the other side needs. Only the caller ever makes offers.
 //   caller:  { c: call id, r: "a", s: "ring" | "up" | "end", o: { n, sdp }, i: { n, l }, b: beat }
 //   other:   { c, r: "b", s: "ringing" | "ans" | "end", a: { n, sdp }, i: { n, l }, q: times it asked for a new offer }
@@ -16,7 +16,7 @@ export const isLive = (ts, seen, now = Date.now()) => Math.abs(now - ts) < RING_
 // Both called each other at the same moment: the smaller id stays the caller.
 export const keepsMine = (me, peer) => me < peer;
 
-export function createCall({ id, role, post, on, mic, RTC, ice = [], play = () => {}, now = Date.now, wait = setTimeout, stop = clearTimeout }) {
+export function createCall({ id, role, post, on, mic, RTC, ice = async () => [], play = () => {}, now = Date.now, wait = setTimeout, stop = clearTimeout }) {
   const me = { id, role, st: "new", why: "", upAt: 0, endAt: 0, muted: false };
   let pc = null, stream = null, out = { c: id, r: role }, n = 0, cands = [], theirN = 0, offer = null, asked = 0, seenAsk = 0, used = 0, pend = null, chain = Promise.resolve();
   const T = {}, set = (k, f, ms) => { stop(T[k]); T[k] = wait(f, ms); }, clear = k => { stop(T[k]); delete T[k]; };
@@ -25,17 +25,22 @@ export function createCall({ id, role, post, on, mic, RTC, ice = [], play = () =
   const flush = () => { clear("post"); post({ ...out }); };
   const soon = () => { if (!T.post && !over()) set("post", () => { delete T.post; flush(); }, 200); };
 
-  function make() {
-    pc = new RTC({ iceServers: ice, bundlePolicy: "max-bundle" });
+  async function make() {
+    const servers = await ice().catch(() => []); if (over()) return;
+    pc = new RTC({ iceServers: servers, bundlePolicy: "max-bundle" });
     for (const t of stream.getTracks()) { t.enabled = !me.muted; pc.addTrack(t, stream); }
     pc.onicecandidate = e => { if (!e.candidate || !e.candidate.candidate) return; cands.push({ candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex }); out.i = { n: role === "a" ? n : theirN, l: [...cands] }; soon(); };
     pc.ontrack = e => play(e.streams[0] || new MediaStream([e.track]));
     pc.onconnectionstatechange = () => {
       const s = pc?.connectionState; if (over()) return;
-      if (s === "connected") { clear("give"); clear("retry"); clear("ring"); clear("beat"); if (!me.upAt) me.upAt = now(); say("up"); if (role === "a" && out.s !== "up") { out.s = "up"; soon(); } }
+      if (s === "connected") { thrift(); clear("give"); clear("retry"); clear("ring"); clear("beat"); if (!me.upAt) me.upAt = now(); say("up"); if (role === "a" && out.s !== "up") { out.s = "up"; soon(); } }
       else if (s === "disconnected") { if (!T.retry) set("retry", () => { delete T.retry; recover(); }, RETRY_MS); }
       else if (s === "failed") { clear("retry"); recover(); }
     };
+  }
+  // Clear speech needs little, and some calls go through a relay with a monthly limit.
+  function thrift() {
+    for (const s of pc.getSenders?.() || []) if (s.track?.kind === "audio") try { const p = s.getParameters(); if (p.encodings?.[0]) { p.encodings[0].maxBitrate = 28000; s.setParameters(p).catch(() => {}); } } catch {}
   }
   function recover() {
     if (over() || pc?.connectionState === "connected") return;
@@ -102,7 +107,7 @@ export function createCall({ id, role, post, on, mic, RTC, ice = [], play = () =
   me.call = async () => {
     say("calling");
     if (!(await openMic())) return finish("mic", false);
-    try { make(); out.s = "ring"; out.b = 0; await makeOffer(); } catch { return finish("fail"); }
+    try { await make(); if (over()) return; out.s = "ring"; out.b = 0; await makeOffer(); } catch { return finish("fail"); }
     if (over()) return;
     set("ring", () => finish("miss"), RING_MS);
     const beat = () => { out.b++; flush(); set("beat", beat, BEAT_MS); }; set("beat", beat, BEAT_MS);
@@ -114,7 +119,7 @@ export function createCall({ id, role, post, on, mic, RTC, ice = [], play = () =
     say("joining"); clear("ring"); clear("lost");
     if (!(await openMic())) return finish(over() ? "end" : "mic");
     set("give", () => finish("fail"), GIVE_UP_MS);
-    try { make(); chain = chain.then(takeOffer).catch(() => finish("fail")); await chain; } catch { finish("fail"); }
+    try { await make(); if (over()) return; chain = chain.then(takeOffer).catch(() => finish("fail")); await chain; } catch { finish("fail"); }
   };
   // Hang up, cancel or turn down, whichever fits.
   me.end = () => finish(me.upAt ? "end" : role === "a" ? "miss" : me.st === "in" ? "no" : "end");
