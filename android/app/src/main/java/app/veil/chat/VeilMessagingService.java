@@ -18,6 +18,7 @@ public class VeilMessagingService extends FirebaseMessagingService {
         Map<String, String> d = msg.getData();
         if (d == null) return;
         if ("test".equals(d.get("t"))) { Notify.show(this, "", null); return; } // Settings > Send a test alert
+        if ("ring".equals(d.get("t")) || "stop".equals(d.get("t"))) { call(d); return; }
         if (!"msg".equals(d.get("t"))) return;
         String from = d.get("by"); // not "from": Google keeps that word for itself
         if (from == null || from.isEmpty()) return;
@@ -28,5 +29,20 @@ public class VeilMessagingService extends FirebaseMessagingService {
         if (Notify.isQuiet(this, from, to)) return;       // blocked chat
         if (Notify.isMuted(this, from, to)) return;       // muted or archived chat
         Notify.show(this, from, d.get("name"));
+    }
+
+    /** Someone is calling, or stopped. */
+    private void call(Map<String, String> d) {
+        String id = d.get("c"), from = d.get("by"), to = d.get("to");
+        if ("stop".equals(d.get("t"))) { Ringer.stop(this, id); return; }
+        if (from == null || from.isEmpty()) return;
+        // The open messenger shows the call and rings by itself, for hidden chats too.
+        if (MainActivity.foreground && !MainActivity.covered && Notify.isActive(this, to)) return;
+        if (Notify.isQuiet(this, from, to) || Notify.isMuted(this, from, to)) return;
+        try {
+            long late = System.currentTimeMillis() - Long.parseLong(d.get("at"));
+            if (late > Ringer.RING_MS && late < 24 * 3600 * 1000L) return; // it's over by now
+        } catch (NumberFormatException ignored) { }
+        Ringer.start(this, id, to);
     }
 }

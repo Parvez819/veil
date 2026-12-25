@@ -9,7 +9,7 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { delivery } from "./deliver.js";
-import { alertData, isDead } from "./alert.js";
+import { alertData, callData, CALL_ID, isDead } from "./alert.js";
 
 initializeApp();
 const db = getFirestore();
@@ -21,7 +21,8 @@ const UID = /^[A-Za-z0-9]{10,128}$/;
 const trusted = (email, verified, project) => !!verified || String(email || "").endsWith(`@profiles.${project}.firebaseapp.com`);
 
 // Alerts one person's phones that "from" wrote to them. Someone alerting themselves is testing their own phone.
-async function push(from, to) {
+// call: { kind: "ring" | "stop", c } when "from" is calling instead.
+async function push(from, to, call = null) {
   const test = from === to;
   // Only between people who have already contacted each other (either direction).
   const [k1, k2] = test ? [{ exists: true }, { exists: true }] : await Promise.all([
@@ -50,6 +51,7 @@ async function push(from, to) {
   ]);
   const blocked = contacts.exists ? contacts.get("blocked") || {} : {};
   if (blocked[from]) return { sent: 0 };
+  if (call && !(contacts.exists && (contacts.get("c") || {})[from])) return { sent: 0 }; // only people they've added can ring
 
   const devices = phones.exists ? phones.get("devices") || {} : {};
   const targets = Object.entries(devices).filter(([, v]) => v && typeof v.t === "string" && v.t);
@@ -58,8 +60,8 @@ async function push(from, to) {
   const name = person.exists ? String(person.get("name") || "").slice(0, 60) : "";
   const result = await getMessaging().sendEach(targets.map(([, v]) => ({
     token: v.t,
-    data: alertData({ from, to, name }), // "to": which profile on that phone
-    android: { priority: "high", ttl: 24 * 3600 * 1000 },
+    data: call ? callData({ ...call, from, to, at: Date.now() }) : alertData({ from, to, name }), // "to": which profile on that phone
+    android: { priority: "high", ttl: call ? 45 * 1000 : 24 * 3600 * 1000 },
   })));
 
   const dead = {};
@@ -67,7 +69,7 @@ async function push(from, to) {
   if (why) console.error("alert refused", why, result.responses.find(r => r.error).error.message);
   result.responses.forEach((r, i) => { if (r.error && isDead(r.error.code)) dead[`devices.${targets[i][0]}`] = FieldValue.delete(); });
   if (Object.keys(dead).length) await phones.ref.update(dead);
-  return { sent: result.successCount, why: test ? why : undefined };
+  return { sent: result.successCount, why: test ? why : undefined, ring: call?.kind === "ring" ? true : undefined };
 }
 
 functions.http("notify", async (req, res) => {
@@ -96,8 +98,11 @@ functions.http("notify", async (req, res) => {
     const to = typeof req.body?.to === "string" ? req.body.to : "";
     if (!UID.test(to)) return res.status(400).json({ error: "to" });
 
-    const r = await push(from, to);
-    return res.status(r.status || 200).json(r.error ? { error: r.error } : { ok: true, sent: r.sent, why: r.why });
+    // What the app understands as a call. Anything else, and every older app, is a plain message alert.
+    const kind = req.body?.kind, c = req.body?.c;
+    if (kind !== undefined && (!["ring", "stop"].includes(kind) || typeof c !== "string" || !CALL_ID.test(c) || to === from)) return res.status(400).json({ error: "call" });
+    const r = await push(from, to, kind ? { kind, c } : null);
+    return res.status(r.status || 200).json(r.error ? { error: r.error } : { ok: true, sent: r.sent, why: r.why, ring: r.ring });
   } catch (e) {
     console.error("notify failed", e);
     return res.status(500).json({ error: "server" });

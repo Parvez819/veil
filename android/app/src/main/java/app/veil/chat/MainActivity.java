@@ -87,6 +87,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> pendingFile;
     private boolean pendingCamera, pendingVideo;
     private volatile boolean smallerVideos = true;
+    private CallAudio callAudio;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -111,6 +112,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setTextZoom(100);
+        s.setMediaPlaybackRequiresUserGesture(false); // the other person's voice starts by itself
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
 
         web.addJavascriptInterface(new Bridge(), "VeilNative");
@@ -185,6 +187,7 @@ public class MainActivity extends Activity {
         if (state != null) web.restoreState(state);
         if (web.getUrl() == null) web.loadUrl(START);
 
+        callAudio = new CallAudio(this);
         current = new WeakReference<>(this);
         ContextCompat.registerReceiver(this, homeKey, new IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS), ContextCompat.RECEIVER_EXPORTED);
         Notify.ensureChannel(this);
@@ -214,6 +217,20 @@ public class MainActivity extends Activity {
         MainActivity a = current.get();
         if (a == null || a.web == null) return;
         a.runOnUiThread(() -> a.web.evaluateJavascript("window.veilPushToken && window.veilPushToken(" + JSONObject.quote(token) + ")", null));
+    }
+
+    /** A button on a call notification. False when the app isn't running. */
+    static boolean tellCall(String what) {
+        MainActivity a = current.get();
+        if (a == null || a.web == null || a.isDestroyed()) return false;
+        a.runOnUiThread(() -> a.web.evaluateJavascript("window.veilCall && window.veilCall('" + what + "')", null));
+        return true;
+    }
+
+    private void endCall() {
+        callAudio.end();
+        CallService.stop(this);
+        setVolumeControlStream(android.media.AudioManager.USE_DEFAULT_STREAM_TYPE);
     }
 
     private String notifyState() {
@@ -438,7 +455,10 @@ public class MainActivity extends Activity {
         /** A wrong code in Sudoku's search bar: close at once and leave recent apps, like a crash. */
         @JavascriptInterface
         public boolean crash() {
-            runOnUiThread(() -> finishAndRemoveTask());
+            runOnUiThread(() -> {
+                if (callAudio.active()) moveTaskToBack(true); // a typo must not cut off the call behind Sudoku
+                else finishAndRemoveTask();
+            });
             return true;
         }
 
@@ -449,6 +469,61 @@ public class MainActivity extends Activity {
                 if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
+            return true;
+        }
+
+        /** Rings for a call while the messenger isn't on screen. */
+        @JavascriptInterface
+        public boolean ring(String id, String me) {
+            Ringer.start(MainActivity.this, id, me);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean ringStop(String id) {
+            Ringer.stop(MainActivity.this, id);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean ringTone(boolean on) {
+            Ringer.tone(MainActivity.this, on);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean setRing(String mode, String me) {
+            Ringer.setMode(MainActivity.this, mode, me);
+            return true;
+        }
+
+        /** A call begins: call sound, and the service that keeps it going in the background. */
+        @JavascriptInterface
+        public boolean callStart(final boolean speaker) {
+            runOnUiThread(() -> {
+                callAudio.start(speaker);
+                CallService.start(MainActivity.this);
+                setVolumeControlStream(android.media.AudioManager.STREAM_VOICE_CALL);
+            });
+            return true;
+        }
+
+        /** The two phones are connected. */
+        @JavascriptInterface
+        public boolean callUp() {
+            runOnUiThread(() -> { if (callAudio.active()) callAudio.settle(); });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean callSpeaker(final boolean on) {
+            runOnUiThread(() -> callAudio.speaker(on));
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean callEnd() {
+            runOnUiThread(() -> endCall());
             return true;
         }
 
@@ -732,6 +807,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         try { unregisterReceiver(homeKey); } catch (Exception ignored) { }
+        Ringer.tone(this, false);
+        endCall();
         if (web != null) web.destroy();
         super.onDestroy();
     }

@@ -8,6 +8,11 @@
     <!-- The built-in web view needs this one too before it can record. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- Keeps a call going while another app is on screen, and turns the screen off at the ear. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- allowBackup=false: encryption keys on the phone never go into device or cloud backups. -->
     <application
         android:label="Sudoku"
@@ -40,6 +45,15 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/camera_paths" />
         </provider>
+
+        <service
+            android:name=".CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <receiver
+            android:name=".CallReceiver"
+            android:exported="false" />
 
         <service
             android:name=".VeilMessagingService"
