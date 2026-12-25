@@ -82,6 +82,36 @@ jobs:
           path: Sudoku-1.0.${{ github.run_number }}.apk
           if-no-files-found: error
 
+      # Is the call relay set up, how much is free, and does a connection really go through it? Never prints the key.
+      - name: Ask the relay for a pass
+        id: relay
+        if: github.ref != 'refs/heads/main'
+        continue-on-error: true
+        env:
+          APP: ${{ secrets.METERED_APP }}
+          KEY: ${{ secrets.METERED_SECRET }}
+        run: |
+          [ -n "$APP" ] && echo "METERED_APP is saved" || { echo "::warning::METERED_APP is missing"; exit 1; }
+          [ -n "$KEY" ] && echo "METERED_SECRET is saved" || { echo "::warning::METERED_SECRET is missing"; exit 1; }
+          [[ "$APP" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::warning::METERED_APP should be only the name, without dots or spaces"; exit 1; }
+          U="https://$APP.metered.live/api/v1/turn"; Q="$RUNNER_TEMP/q.json"
+          echo "usage: HTTP $(curl -s -o "$Q" -w '%{http_code}' -G "$U/current_usage" --data-urlencode "secretKey=$KEY")"
+          jq -r '"free amount: \(.quotaInGB // "?") GB, used: \(.usageInGB // "?") GB"' "$Q" || true
+          C="$RUNNER_TEMP/c.json"
+          echo "pass: HTTP $(curl -s -o "$C" -w '%{http_code}' -X POST "$U/credential?secretKey=$(jq -rn --arg k "$KEY" '$k|@uri')" -H 'Content-Type: application/json' -d '{"expiryInSeconds":3600,"label":"check"}')"
+          jq -r 'if .apiKey then "pass received, lasts \(.expiryInSeconds) s" else "refused: \(.message // .error // "no reason given")" end' "$C"
+          for f in apiKey username password; do v=$(jq -r ".$f // empty" "$C"); [ -z "$v" ] || echo "::add-mask::$v"; done
+          curl -s -o "$RUNNER_TEMP/ice.json" -G "$U/credentials" --data-urlencode "apiKey=$(jq -r .apiKey "$C")"
+          jq -r '.[].urls' "$RUNNER_TEMP/ice.json"
+          rm -f "$C" "$Q"
+
+      - name: Connect through the relay
+        if: github.ref != 'refs/heads/main' && steps.relay.outcome == 'success'
+        continue-on-error: true
+        run: |
+          npm install --no-save --ignore-scripts playwright-core@1.56.1 >/dev/null 2>&1
+          node tools/relay-check.mjs "$RUNNER_TEMP/ice.json"
+
       - name: Publish the release
         if: github.ref == 'refs/heads/main'
         env:
