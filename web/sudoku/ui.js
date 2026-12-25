@@ -1,9 +1,10 @@
 // The Sudoku app people see. Renders into #sudoku and keeps its own state on the phone.
 // The only link to the messenger is onDoor(text), called from the search bar that appears
-// after pressing and holding the logo. Nothing here mentions messages or codes.
+// after pressing and holding the logo, and onShape(points, area), a finger dragged over the board. Nothing here mentions messages or codes.
 import { LEVELS, levelOf, newPuzzle, dailyPuzzle, PEERS } from "./engine.js";
 import { Game } from "./game.js";
 import { load, save } from "./store.js";
+import { follow } from "../swipe.js";
 
 const DEFAULTS = { sound: true, vibrate: true, timer: true, showMistakes: true, autoNotes: true, hlArea: true, hlSame: true, hideDone: true, keepOn: false, limit: 3, theme: "system" };
 const TOGGLES = [["sound", "Sound"], ["vibrate", "Vibration"], ["timer", "Show timer"], ["showMistakes", "Show mistakes as you play"], ["autoNotes", "Remove notes automatically"],
@@ -39,7 +40,7 @@ const I = {
   trophy: '<svg width="44" height="44" viewBox="0 0 44 44" fill="none" aria-hidden="true"><path d="M14 9h16v8a8 8 0 0 1-16 0V9z" stroke="#E23B26" stroke-width="2"/><path d="M14 12H9.5a4.5 4.5 0 0 0 4.7 6.2M30 12h4.5a4.5 4.5 0 0 1-4.7 6.2M22 25v6M16 35h12M18 31h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
-export function mountSudoku({ root, native = () => undefined, onDoor = () => {}, today = () => new Date() }) {
+export function mountSudoku({ root, native = () => undefined, onDoor = () => {}, onShape = () => {}, today = () => new Date() }) {
   const st = {
     view: "home", slot: "game", notes: false, paused: false, sheet: null, shown: false, searching: false,
     settings: { ...DEFAULTS, ...load("settings", {}) }, stats: load("stats", {}), daily: load("daily", { solved: {} }),
@@ -375,6 +376,9 @@ export function mountSudoku({ root, native = () => undefined, onDoor = () => {},
       case "search-cancel": return closeSearch();
     }
   });
+
+  // A finger dragged over the board selects nothing and shows nothing.
+  follow(root, e => (st.view === "game" && !st.paused && !st.sheet ? e.target.closest(".sd-board") : null), onShape);
 
   // ---------- clock ----------
   setInterval(() => {

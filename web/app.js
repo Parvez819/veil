@@ -10,6 +10,8 @@ import * as GI from "./gif.js";
 import * as IN from "./invite.js";
 import * as K from "./marks.js";
 import * as L from "./later.js";
+import * as W from "./swipe.js";
+import { follow } from "./swipe.js";
 
 export function start(makeBackend, CONFIG, ext = {}) {
 const SD = ext.sudoku || null; // the Sudoku app shown over the messenger once a secret code is set
@@ -849,7 +851,7 @@ function applyAppearance() {
   st.bgColor ? root.setProperty("--bg", st.bgColor) : root.removeProperty("--bg");
 }
 const toHex = c => { const m = String(c).match(/\d+/g); return m && m.length >= 3 ? "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join("") : "#000000"; };
-function applySecure() { native("setSecure", !!S.vaultOpen && S.settings.secure !== false); native("setBlankRecents", !S.front); }
+function applySecure() { native("setSecure", (!!S.vaultOpen || !!S.drawHid) && S.settings.secure !== false); native("setBlankRecents", !S.front); }
 
 // ---------------- formatting ----------------
 
@@ -1962,6 +1964,10 @@ const checkAny = pin => V.checkPin(S.keys.acctKey, pin, S.vault);
 const isReal = async pin => (await checkAny(pin)) === "real";
 const spaceOf = peer => (S.hidden.has(peer) ? "real" : S.dhidden.has(peer) ? "decoy" : null);
 
+// The swipes for hidden chats, both spaces always saved together. An empty one is filled with noise.
+const hidSwipes = async () => { try { return await V.openSwipes(S.keys.acctKey, S.vault?.swipes); } catch { return {}; } };
+const withSwipes = async change => ({ swipes: await V.sealSwipes(S.keys.acctKey, { real: W.filler(), decoy: W.filler(), ...(await hidSwipes()), ...change }) });
+const noDecoySwipe = async () => (S.vault?.swipes ? withSwipes({ decoy: W.filler() }) : {}); // the decoy space ends with its PIN
 const gameOn = () => S.settings.pinGame !== false;
 function openVaultPad() {
   if (!S.vault?.ver) return setupVault();
@@ -2012,6 +2018,22 @@ $("search-pin").addEventListener("input", async e => {
   if (!r) return;
   spinSet([]);
   if ($("search-pin").value.trim() === v) { $("search-pin").value = ""; $("search-pin").blur(); render(); openVault(r); }
+});
+// A shape drawn across the chat list opens hidden chats. It has to start sideways: up and down scrolls.
+// A wrong one does nothing, and 5 wrong ones pause it for 10 minutes, apart from the count for PINs.
+const swpKey = () => "veil:swp:" + S.me;
+const swpGet = () => { try { const now = Date.now(); return JSON.parse(localStorage.getItem(swpKey()) || "[]").filter(t => typeof t === "number" && Math.abs(now - t) < 600000); } catch { return []; } };
+const swpSet = a => { try { localStorage.setItem(swpKey(), JSON.stringify(a)); } catch {} };
+const listOnly = () => !S.front && !S.inVault && !S.inGame && $("sheet").hidden && $("page").hidden;
+follow($("list"), () => (S.vault?.sw && listOnly() ? $("list") : null), async (pts, rect) => {
+  if (!W.isTry(pts, rect)) return;
+  if (S.guard.until && Date.now() < S.guard.until) return;
+  const t = swpGet(); if (t.length >= 5) return;
+  swpSet([...t, Date.now()]);
+  const r = W.pick(W.path(pts), await hidSwipes());
+  if (!r) return;
+  swpSet([]);
+  if (listOnly()) openVault(r);
 });
 {
   // Tap: back to Sudoku. Press and hold: hidden chats.
@@ -2125,7 +2147,7 @@ function vaultMenu(pin, mode = "real") {
           } else {
             // A new real PIN means a new salt, so the old decoy PIN can't work; its chats return to the list.
             const salt = V.b64e(V.rand(16));
-            S.vault = { ...S.vault, salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier() };
+            S.vault = { ...S.vault, salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier(), ...(await noDecoySwipe()) };
             await storeHidden(S.hidden, new Set());
           }
         } catch { return toast("Couldn't save. Try again."); }
@@ -2155,7 +2177,7 @@ function forgotPin() {
     catch { b.disabled = false; b.textContent = "Continue"; $("fp-err").textContent = "That passcode doesn't match."; return shake("fp-form"); }
     choosePin({ title: "Choose a new PIN", onSet: async np => {
       const salt = V.b64e(V.rand(16));
-      S.vault = { ...(S.vault || { v: 1 }), salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier() };
+      S.vault = { ...(S.vault || { v: 1 }), salt, ver: await V.pinVerifier(S.keys.acctKey, np, salt), dver: V.randomVerifier(), ...(await noDecoySwipe()) };
       S.guard = { fails: S.guard.fails || [], ok: S.guard.ok || 0, until: 0, n: 0 }; // keep the alert, clear the lockout
       try { await storeHidden(S.hidden, new Set()); await save(P.guard(), () => ({ ...S.guard })); } catch { return toast("Couldn't save. Try again."); }
       render(); toast("New PIN set");
@@ -2274,6 +2296,7 @@ function settingsSheet() {
       ${row("colorReset", "x", "Reset text and background", "")}
     </div>
     <div class="set-group">
+      ${coverOn() ? row("ways", "swipe", "Ways in", "Hold the logo, or swipe a shape") : ""}
       ${SD ? row("code", "lock", "Secret code", "The code you type in Sudoku's search bar") : ""}
       ${row("vault", "eyeoff", "Hidden chats", "PIN-protected and invisible")}
       ${row("blocked", "x", "Blocked people", nb ? `${nb} blocked` : "")}
@@ -2307,6 +2330,7 @@ function settingsSheet() {
     tryalert: () => { closeSheet(); tryAlert(); },
     notifyName: () => { s.notifyName = s.notifyName === false; saveSettings(); syncNative(); settingsSheet(); },
     lock: async () => { s.lockOnOpen = !s.lockOnOpen; await saveSettings(); await rememberKeys(); settingsSheet(); toast(s.lockOnOpen ? "Veil will ask for your passcode each time" : "Veil will stay unlocked on this phone"); },
+    ways: () => { closeSheet(); waysPage(); },
     code: () => { closeSheet(); showSetCode("change"); },
     invcode: () => { closeSheet(); invitePage(); },
     face: faceSheet,
@@ -2427,6 +2451,13 @@ window.__veilDoor = async text => {
   const r = await D.check(text);
   if (r.startsWith("open")) { const id = r.slice(5); return id === PROF ? frontOff() : switchTo(id); }
   if (native("crash") !== true) location.reload();
+};
+
+// A shape drawn on the puzzle. A wrong one does nothing: people touch the board while they play.
+window.__veilShape = async (pts, rect) => {
+  if (!S.front || !D.anySwipe() || !W.isTry(pts, rect)) return;
+  const r = D.checkSwipe(W.path(pts)); if (!r) return;
+  const id = r.slice(5); return id === PROF ? frontOff() : switchTo(id);
 };
 
 const SC = { mode: "new", first: null, cur: "", busy: false, name: "" };
@@ -2943,6 +2974,7 @@ async function switchTo(id) {
 }
 
 function openPage(html, acts = {}) {
+  hidDrawn();
   const p = $("page"); p.innerHTML = `<div class="col">${html}</div>`; p._acts = acts;
   // Pages opened inside hidden chats look the same and close when they lock.
   S.pageVault = !!S.vaultOpen; p.classList.toggle("vault-mode", S.pageVault); p.classList.remove("tall");
@@ -2952,13 +2984,107 @@ function openPage(html, acts = {}) {
 }
 let pageUp = null; // where Back goes from a page opened on top of another
 function pageGoBack() { const f = pageUp; pageUp = null; f ? f() : closePage(); }
-function closePage() { pageUp = null; $("page").hidden = true; $("page").innerHTML = ""; $("page")._acts = {}; }
+function closePage() { pageUp = null; $("page").hidden = true; $("page").innerHTML = ""; $("page")._acts = {}; hidDrawn(); }
+function hidDrawn() { if (S.drawHid) { S.drawHid = false; if (!S.front) applySecure(); } } // the hidden-chats shape is no longer on screen
 $("page").addEventListener("click", e => {
   const b = e.target.closest("[data-act]"); if (!b) return;
   if (b.dataset.act === "back") return pageGoBack();
   $("page")._acts?.[b.dataset.act]?.(b);
 });
 const pageBack = `<button class="ibtn back" type="button" data-act="back" aria-label="Back">${ico("back")}</button>`;
+
+// ---------------- ways in: hold the logo, or swipe a shape ----------------
+function waysPage() {
+  const has = D.hasSwipe(PROF), hid = !!S.vault?.sw;
+  const hold = (t, s) => `<div class="set-row wi"><span><b>${t}</b><small>${s}</small></span><em>Always on</em></div>`;
+  const tog = (on, act, t, s) => `<button class="set-row wi" type="button" data-act="${act}" role="switch" aria-checked="${on}"><span><b>${t}</b><small>${s}</small></span><i class="tog ${on ? "on" : ""}"></i></button>`;
+  const change = act => `<button class="set-row wi" type="button" data-act="${act}"><span>Change this swipe</span><svg class="i chev"><use href="#i-chev"/></svg></button>`;
+  const pin = then => {
+    if (!S.vault?.ver) return setupVault();
+    pinPad({ title: "Enter PIN", guard: true, forgot: true, game: gameOn(), check: checkAny, ok: then });
+  };
+  const draw = () => drawPage(null), drawHid = () => pin(mode => drawPage(mode));
+  pageUp = null;
+  openPage(`<div class="ptop" data-ways>${pageBack}<h1>Ways in</h1></div>
+    <h2 class="wih">Open messages</h2>
+    <div class="set-group">${hold("Hold the Sudoku logo", "Then type your 6-digit code")}${tog(has, "sw", "Swipe on the board", "Draw your shape on any open puzzle")}${has ? change("draw") : ""}</div>
+    <h2 class="wih">Open hidden chats</h2>
+    <div class="set-group">${hold("Hold the Messages logo", "Then type your 4-digit PIN")}${tog(hid, "swHid", "Swipe across your chats", "Draw your shape on the chat list")}${hid ? change("drawHid") : ""}</div>
+    <p class="muted small">Forgot a swipe? Hold the logo to get in, then draw a new one here.</p>`, {
+    draw, drawHid,
+    sw: () => { if (!has) return draw(); D.dropSwipe(PROF); waysPage(); toast("Swipe turned off"); },
+    swHid: () => (hid ? pin(async mode => {
+      // Turned off with the decoy PIN, this looks the same but only the decoy space loses its swipe.
+      const old = S.vault;
+      S.vault = { ...old, sw: false, ...(await withSwipes({ decoy: W.filler(), ...(mode === "decoy" ? {} : { real: W.filler() }) })) };
+      try { await save(P.vault(), () => ({ ...S.vault })); } catch { S.vault = old; return toast("Couldn't save. Try again."); }
+      if (document.querySelector("#page [data-ways]")) waysPage(); toast("Swipe turned off");
+    }) : drawHid()),
+  });
+}
+// mode: null for the swipe on the board, otherwise the hidden space ("real" or "decoy") the PIN opened.
+function drawPage(mode) {
+  const hid = mode !== null, up = () => waysPage(), HINT = "Go through at least 5 boxes without lifting your finger.";
+  let first = null, cur = null, busy = false;
+  openPage(`${pageBack}<h1 id="dr-title"></h1><p class="muted" id="dr-sub"></p>
+    <div class="dgrid" id="dr-grid" role="img" aria-label="Drawing area with nine boxes">${"<i></i>".repeat(9)}<svg aria-hidden="true"></svg></div>
+    <p class="dmsg" id="dr-msg" role="status"></p>
+    <div class="dbtns"><button class="btn ghost" type="button" data-act="clear" id="dr-clear"></button><button class="btn ink" type="button" data-act="next" id="dr-next">Next</button></div>`, {
+    clear: () => { if (busy) return; if (first && !cur) first = null; reset(); },
+    next: () => { if (busy || !cur) return; first = cur; reset(); },
+  });
+  pageUp = up;
+  if (hid) { S.drawHid = true; applySecure(); }
+  const grid = $("dr-grid");
+  const say = (t, bad) => { const m = $("dr-msg"); m.textContent = t; m.classList.toggle("bad", !!bad); };
+  const paint = (pts, r) => {
+    const s = pts ? W.read(pts, r, .44) : "";
+    grid.querySelectorAll("i").forEach((b, i) => b.classList.toggle("on", s.includes(i + 1)));
+    const xy = pts ? pts.map(([x, y]) => [((x - r.x) / r.w * 100).toFixed(1), ((y - r.y) / r.h * 100).toFixed(1)]) : [], a = xy[0], z = xy[xy.length - 1];
+    grid.querySelector("svg").outerHTML = `<svg viewBox="0 0 100 100" aria-hidden="true">${a ? `<path d="M${xy.map(p => p.join(" ")).join("L")}" fill="none" stroke="#E23B26" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${a[0]}" cy="${a[1]}" r="3.2" fill="var(--bg)" stroke="#E23B26" stroke-width="1.5"/><circle cx="${z[0]}" cy="${z[1]}" r="7.500" fill="#E23B26" fill-opacity=".22"/><circle cx="${z[0]}" cy="${z[1]}" r="4" fill="#E23B26"/>` : ""}</svg>`;
+  };
+  const btns = () => {
+    $("dr-next").hidden = !!first || !cur; $("dr-clear").hidden = !first && !cur && !$("dr-msg").textContent;
+    $("dr-clear").textContent = first ? "Start over" : cur ? "Clear" : "Clear and try again";
+  };
+  const reset = () => {
+    cur = null; paint(null); say("");
+    $("dr-title").textContent = first ? "Draw it again" : hid ? "Swipe for hidden chats" : "Draw your swipe";
+    $("dr-sub").textContent = first ? "Draw the same shape once more to save it." : hid ? "Start by moving left or right, so it isn't mistaken for scrolling. Use a different shape from your first one." : HINT + " A letter or a symbol is easy to remember.";
+    btns();
+  };
+  const bad = t => { cur = null; say(t, true); btns(); };
+  const EASY = "Too easy to guess. Add another turn, or pick a different shape.";
+  follow(grid, () => (busy ? null : grid), async (pts, r) => {
+    if (!grid.isConnected) return;
+    const s = W.read(pts, r, .44), shape = W.path(pts);
+    if (!s) return reset();
+    if (first) {
+      if (!W.isTry(pts, r) || !W.same(shape, first)) return bad("That didn't match. Try again.");
+      busy = true; const ok = await keep(first + shape); busy = false;
+      if (!grid.isConnected) return;
+      if (!ok) { first = null; reset(); return bad("Couldn't save. Try again."); }
+      waysPage(); return toast("Swipe saved");
+    }
+    const p = W.trouble(pts, r);
+    if (p) return bad(p === "short" ? HINT : p === "span" ? "Reach the top, bottom, left and right boxes." : EASY);
+    if (hid && !W.sideways(s)) return bad("Start by moving left or right.");
+    // A shape that opens another profile, or the other hidden space, gets the same answer as an easy one.
+    let taken = false;
+    if (hid) { busy = true; taken = W.close(shape, (await hidSwipes())[mode === "decoy" ? "real" : "decoy"]); busy = false; if (!grid.isConnected) return; }
+    else taken = D.swipeTaken(shape, PROF);
+    if (hid && D.isSwipe(shape, PROF)) return bad("Use a different shape from the one that opens messages.");
+    if (taken) return bad(EASY);
+    const n = W.boxes(s); cur = shape; say(`${n} boxes. Next, you draw it once more.`); btns();
+  }, (pts, r) => { if (!cur) say(""); paint(pts, r); });
+  const keep = async s => {
+    if (!hid) return D.setSwipe(s, PROF);
+    const old = S.vault; if (!old?.ver) return false;
+    S.vault = { ...old, ...(await withSwipes({ [mode]: s })), sw: true };
+    try { await save(P.vault(), () => ({ ...S.vault })); swpSet([]); return true; } catch { S.vault = old; return false; }
+  };
+  reset();
+}
 
 function profilePage() {
   const next = () => {

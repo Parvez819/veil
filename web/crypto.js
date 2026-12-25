@@ -199,6 +199,21 @@ export async function checkPin(acctKey, pin, vault) {
   return null;
 }
 
+// Swipes that open hidden chats, sealed with a key only the account secret can derive. Both places are
+// always filled and the same size, so what's stored never shows whether the decoy space has one.
+const swipeKey = acctKey => S.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: te.encode("veil/swipe/v1") }, acctKey, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+export async function sealSwipes(acctKey, { real, decoy }) {
+  const iv = rand(12);
+  const ct = await S.encrypt({ name: "AES-GCM", iv, additionalData: te.encode("veil/swipe/v1") }, await swipeKey(acctKey), te.encode(JSON.stringify([real, decoy])));
+  return { iv: b64e(iv), ct: b64e(ct) };
+}
+export async function openSwipes(acctKey, rec) {
+  if (!rec?.ct) return {};
+  const pt = await S.decrypt({ name: "AES-GCM", iv: b64d(rec.iv), additionalData: te.encode("veil/swipe/v1") }, await swipeKey(acctKey), b64d(rec.ct));
+  const [real, decoy] = JSON.parse(td.decode(pt));
+  return { real, decoy };
+}
+
 async function setKey(acctKey) {
   return S.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32), info: te.encode("veil/hidden-set/v1") }, acctKey, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }

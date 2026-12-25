@@ -2,6 +2,7 @@
 // The code is kept on this phone only, as a salted PBKDF2 hash. A wrong code never shows an error:
 // the caller closes the app as if it crashed.
 import { load, save, drop } from "./sudoku/store.js";
+import { pick, close } from "./swipe.js";
 
 const ROUNDS = 100000, WINDOW = 10 * 60000, MAX_WRONG = 5;
 const b64 = u8 => btoa(String.fromCharCode(...u8));
@@ -32,7 +33,7 @@ const extra = () => load("doors", {}) || {};
 export const doorIds = () => Object.keys(extra());
 export const doorOf = id => (id ? extra()[id] : load("door", null)) || null;
 export function putDoor(id, entry) { save("doors", { ...extra(), [id]: { salt: entry.salt, hash: entry.hash } }); }
-export function dropDoor(id) { const d = extra(); delete d[id]; save("doors", d); }
+export function dropDoor(id) { const d = extra(); delete d[id]; save("doors", d); dropSwipe(id); }
 const opens = async (code, e) => !!e?.hash && same(await derive(code, unb64(e.salt)), unb64(e.hash));
 
 // Which profile a code opens: "" for the main one, an id for another, null for none.
@@ -82,9 +83,42 @@ export async function check(text, now = Date.now()) {
   const code = String(text ?? "");
   const id = /^\d{6}$/.test(code) ? await whose(code) : null;
   if (id === null) return wrong(true);
-  save("door:pending", (g.fails || []).length);
+  return opened(id);
+}
+function opened(id) {
+  save("door:pending", (load("door:guard", {})?.fails || []).length);
   save("door:guard", { fails: [], until: 0 });
+  drop("swipes:guard");
   return id ? "open:" + id : "open";
+}
+
+// ---------- swipes ----------
+// A shape drawn on the puzzle opens a profile too, next to its code. It has to be compared by how alike it
+// is, so the path is kept as it was drawn, in this app's own storage on this phone and nowhere else.
+// A wrong shape does nothing at all, because people touch the board while they play.
+const swipes = () => load("swipes", {}) || {};
+const slot = id => id || "main";
+export const hasSwipe = (id = "") => !!swipes()[slot(id)];
+export const anySwipe = () => hasCode() && Object.keys(swipes()).length > 0;
+export function dropSwipe(id = "") { const s = swipes(); delete s[slot(id)]; save("swipes", s); }
+export const swipeTaken = (path, mine = "") => Object.entries(swipes()).some(([k, v]) => k !== slot(mine) && close(path, v));
+export const isSwipe = (path, id = "") => close(path, swipes()[slot(id)]);
+export function setSwipe(saved, id = "") {
+  if (!hasCode()) return false;
+  save("swipes", { ...swipes(), [slot(id)]: saved });
+  return hasSwipe(id);
+}
+// 5 wrong within 10 minutes pause swiping for 10 minutes. The code has its own count, so a child
+// playing on the board never locks it.
+export function checkSwipe(path, now = Date.now()) {
+  if (!anySwipe()) return null;
+  const g = load("swipes:guard", null) || { t: [], until: 0 };
+  if (g.until && now < g.until && g.until - now <= WINDOW) return null;
+  const who = pick(path, swipes());
+  if (who !== null) return opened(who === "main" ? "" : who);
+  const t = [...g.t.filter(x => Math.abs(now - x) < WINDOW), now];
+  save("swipes:guard", t.length >= MAX_WRONG ? { t: [], until: now + WINDOW } : { t, until: 0 });
+  return null;
 }
 
 // How many wrong tries happened before the last successful open. Reported once.
