@@ -6,6 +6,7 @@ import * as D from "./door.js";
 import * as VC from "./voice.js";
 import * as PH from "./photo.js";
 import * as F from "./files.js";
+import * as GI from "./gif.js";
 import * as IN from "./invite.js";
 import * as K from "./marks.js";
 import * as L from "./later.js";
@@ -873,13 +874,14 @@ function sysText(it, peer) {
   return "";
 }
 // What a message says in one line: its text, or what kind of attachment it is.
-const bodyText = b => { const c = b?.c ? `: ${b.c}` : ""; return b?.t === "img" ? "Photo" + c : b?.t === "video" ? "Video" + c : b?.t === "voice" ? "Voice message" : b?.t === "file" ? F.cleanName(b.n) + c : String(b?.x || ""); };
+const bodyText = b => { const c = b?.c ? `: ${b.c}` : ""; return b?.t === "img" ? (b.m === "image/gif" ? "GIF" : "Photo") + c : b?.t === "video" ? "Video" + c : b?.t === "voice" ? "Voice message" : b?.t === "file" ? F.cleanName(b.n) + c : String(b?.x || ""); };
+const glance = b => (b?.t === "text" && GI.gifLink(b.x) ? "GIF" : bodyText(b)); // for the chat list and quotes
 function preview(it, peer) {
   if (!it) return "";
   if (it.del) return it.from === S.me ? "You deleted a message" : "Message deleted";
   if (it.bad) return "Couldn't decrypt this message";
   if (it.body?.t === "sys") return sysText(it, peer);
-  return (it.from === S.me ? "You: " : "") + bodyText(it.body).replace(/\s+/g, " ");
+  return (it.from === S.me ? "You: " : "") + glance(it.body).replace(/\s+/g, " ");
 }
 function ticks(it, peer) {
   const st = S.pending.get(it.id);
@@ -1007,7 +1009,7 @@ function drawChat() {
       const r = it.body.r;
       const q = r ? `<span class="q" data-q="${esc(`${r.w}|${r.id}`)}"><b>${esc(r.w === S.me ? "You" : nameOf(r.w))}</b>${esc(r.x)}</span>` : "";
       const words = t => (S.find?.q ? markText(t, S.find.q) : linkify(t));
-      inner = ["img", "voice", "video", "file"].includes(it.body?.t) ? mediaHtml(peer, it, words) : words(it.body.x || "");
+      inner = ["img", "voice", "video", "file"].includes(it.body?.t) ? mediaHtml(peer, it, words) : !S.find && gifHtml(it.body) || words(it.body.x || "");
       inner = (it.body.fw ? `<span class="fwd">${ico("fwd")}Forwarded</span>` : "") + q + inner;
     }
     const key = keyOf(it), re = it.del ? [] : K.chips(c.mine, c.theirs, key);
@@ -1041,7 +1043,7 @@ function drawChat() {
   drawPlay(); drawJobs(); photoWatch.disconnect();
   for (const b of box.querySelectorAll(".ph")) if (!photoFailed.has(b.dataset.photo)) photoWatch.observe(b);
   // A photo that was deleted or has disappeared must not stay on screen.
-  if (!$("viewer").hidden && $("viewer").dataset.id !== "face" && !items.some(it => !it.del && it.body?.f === $("viewer").dataset.id)) closeViewer();
+  if (!$("viewer").hidden && $("viewer").dataset.id !== "face" && !items.some(it => !it.del && (it.body?.f || "gif:" + it.body?.x?.trim()) === $("viewer").dataset.id)) closeViewer();
   if (S.find && !switched) { /* the search decides where to look */ }
   else if (switched || near || S.forceBottom) { box.scrollTop = box.scrollHeight; S.forceBottom = false; S.newBelow = 0; }
   drawToLast();
@@ -1303,14 +1305,16 @@ async function addPicked(peer, files, asked) {
   else { late.set(peer, t); say("What you picked is ready. Open the chat to send it."); }
   for (const it of fresh) {
     try { await prepare(it); it.busy = false; }
-    catch { t.items = t.items.filter(x => x !== it); t.i = Math.max(0, Math.min(t.i, t.items.length - 1)); say(it.kind === "img" ? "Couldn't open that photo." : "Couldn't open that file."); if (!t.items.length) { late.delete(peer); if (tray === t) closeTray(); } }
+    catch (err) { t.items = t.items.filter(x => x !== it); t.i = Math.max(0, Math.min(t.i, t.items.length - 1)); say(/^GIFs/.test(err?.message) ? err.message : it.kind === "img" ? "Couldn't open that photo." : "Couldn't open that file."); if (!t.items.length) { late.delete(peer); if (tray === t) closeTray(); } }
     if (tray === t) drawTray();
   }
 }
 async function prepare(it) {
   if (it.kind === "img") {
     const img = await createImageBitmap(it.file); let blob = it.file, w = img.width, h = img.height, mime = it.file.type;
-    if (S.settings.smaller !== false || !/^image\/(jpeg|png|webp|gif)$/.test(mime)) {
+    const still = !GI.moves(new Uint8Array(await it.file.slice(0, 32).arrayBuffer())); // redrawing a GIF would freeze it
+    if (!still && blob.size > GI.MAX_GIF) throw new Error("GIFs can be up to 15 MB.");
+    if (still && (S.settings.smaller !== false || !/^image\/(jpeg|png|webp|gif)$/.test(mime))) {
       // Redrawing the photo on a canvas drops its metadata (including location) and caps its size.
       if (S.settings.smaller !== false) ({ w, h } = PH.fitSize(w, h));
       const c = document.createElement("canvas"); c.width = w; c.height = h;
@@ -1490,6 +1494,7 @@ function photoBox(body) {
 }
 async function loadPhoto(b) {
   const id = b.dataset.photo, mime = b.dataset.mime, p = S.pairs.get(b.dataset.peer || S.open);
+  if (id.startsWith("gif:")) return loadGif(id);
   if (!p || photoLoads.has(id) || photoUrls.has(id)) return;
   photoLoads.add(id); photoFailed.delete(id);
   for (const x of photoButtons(id)) x.textContent = "Loading photo\u2026";
@@ -1507,6 +1512,43 @@ async function loadPhoto(b) {
     for (const x of photoButtons(id)) x.textContent = "Photo \u00B7 tap to retry";
   } finally { photoLoads.delete(id); }
 }
+
+// ---------------- GIFs ----------------
+// A message that is only a link from a GIF service shows the GIF. The phone fetches it; the page can't reach other sites.
+const gifSize = new Map(); // "gif:" + link -> its width and height
+function gifHtml(body) {
+  const u = GI.gifLink(body?.x), id = "gif:" + u; if (!u || photoFailed.has(id)) return "";
+  return photoUrls.has(id) ? `<img class="ph-img" alt="GIF" draggable="false" data-id="${esc(id)}" src="${photoUrls.get(id)}" style="${photoBox(gifSize.get(id))}">`
+    : `<button class="ph" type="button" data-photo="${esc(id)}" style="${photoBox({})}">Loading GIF…</button>`;
+}
+async function gifBytes(link) {
+  const r = await fetch("/gif?u=" + encodeURIComponent(link)); if (!r.ok) throw new Error("gif");
+  const blob = await r.blob(); if (!blob.size || !/^image\/(gif|webp)$/.test(blob.type)) throw new Error("gif");
+  const img = await createImageBitmap(blob), out = { blob, w: img.width, h: img.height }; img.close?.(); return out;
+}
+async function loadGif(id) {
+  if (photoLoads.has(id) || photoUrls.has(id)) return; photoLoads.add(id);
+  try { const g = await gifBytes(id.slice(4)); gifSize.set(id, g); photoUrls.set(id, URL.createObjectURL(g.blob)); }
+  catch { photoFailed.add(id); setTimeout(() => photoFailed.delete(id), 60000); } // shows the link; tried again later
+  finally { photoLoads.delete(id); render(); }
+}
+// Sending such a link sends the GIF itself, encrypted like a photo, so the other phone never contacts that site.
+async function sendGifLink(peer, link, body) {
+  try {
+    const g = await gifBytes(link), id = rid(), img = PH.photoBody({ fileId: id, mime: g.blob.type, w: g.w, h: g.h, bytes: g.blob.size });
+    queueJobs([{ id, peer, blob: g.blob, url: URL.createObjectURL(g.blob), body: body.r ? { ...img, r: body.r } : img }]);
+  } catch { send(peer, body); }
+}
+// The keyboard handed over a GIF or sticker.
+window.veilGif = async (id, type) => {
+  const peer = S.open; if (S.front || !S.entered || !peer) return;
+  if (!["draft", "tray-cap"].includes(document.activeElement?.id)) return toast("Open a chat to send that.");
+  try {
+    const r = id ? await fetch("/kbd/" + id) : null; if (!r?.ok) throw new Error("kbd");
+    const blob = await r.blob(); if (S.open !== peer) return;
+    addPicked(peer, [new File([blob], "keyboard." + type.split("/")[1], { type })], "");
+  } catch { toast("Couldn't get that from the keyboard. Try again."); }
+};
 
 // ---------------- full-screen photo ----------------
 let zoom = 1, panX = 0, panY = 0, lastTap = 0, moved = false, pinch = 0;
@@ -1561,7 +1603,7 @@ $("composer").onsubmit = e => {
   if (c?.ttl) body.e = c.ttl;
   $("draft").value = ""; S.drafts.delete(peer); S.reply = null; autosize(); updateSend(); stopTyping();
   S.forceBottom = true;
-  send(peer, body);
+  const gif = GI.gifLink(x); if (gif) sendGifLink(peer, gif, body); else send(peer, body);
   $("draft").focus();
 };
 $("reply-x").onclick = () => { stopEdit(); S.reply = null; render(); };
@@ -2554,7 +2596,7 @@ function cropPage(img, file) {
 }
 
 // ---------------- edit, reply, jump ----------------
-function replyTo(it) { stopEdit(); S.reply = { id: it.id, from: it.from, x: bodyText(it.body).replace(/\s+/g, " ").slice(0, 120) }; render(); $("draft").focus(); }
+function replyTo(it) { stopEdit(); S.reply = { id: it.id, from: it.from, x: glance(it.body).replace(/\s+/g, " ").slice(0, 120) }; render(); $("draft").focus(); }
 function startEdit(o) {
   stopEdit(); S.reply = null; S.edit = { ...o, draft: $("draft").value };
   $("draft").value = o.x; autosize(); updateSend(); render(); $("draft").focus();
@@ -2675,7 +2717,7 @@ function forwardPage(from, items) {
   const picked = new Set(), space = S.vaultOpen;
   const ids = [...S.pairs.keys()].filter(canSee).concat(space ? [...S.pairs.keys()].filter(id => !isHid(id)) : []);
   const last = id => S.chats.get(id)?.items.at(-1)?.ts || 0; ids.sort((a, b) => last(b) - last(a));
-  const what = items.length > 1 ? `${items.length} messages` : bodyText(items[0].body).replace(/\s+/g, " ").slice(0, 80);
+  const what = items.length > 1 ? `${items.length} messages` : glance(items[0].body).replace(/\s+/g, " ").slice(0, 80);
   const rows = q => ids.filter(id => !q || nameOf(id).toLowerCase().includes(q)).map(id => `<button class="pick ${picked.has(id) ? "on" : ""}" type="button" role="checkbox" aria-checked="${picked.has(id)}" data-act="pick" data-id="${esc(id)}"><img class="av" src="${esc(avOf(id))}" alt=""><span>${esc(nameOf(id))}</span><i class="ck">${picked.has(id) ? ico("check") : ""}</i></button>`).join("") || `<p class="muted" style="padding:20px 6px">${q ? "No one by that name." : "No one to forward to yet."}</p>`;
   const names = () => { const n = [...picked].map(nameOf); return n.length < 3 ? n.join(" and ") : `${n.length} chats`; };
   const p = openPage(`<div class="ptop">${pageBack}<h1>Forward to</h1></div>

@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(debuggable);
 
-        web = new WebView(this);
+        web = new ChatWebView(this);
         boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         web.setBackgroundColor(night ? 0xFF0E0C11 : 0xFFF6F5F4);
         setContentView(web);
@@ -165,7 +165,12 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if (!"https".equals(u.getScheme()) || !HOST.equals(u.getHost())) return null; // Firebase etc. go to the network
-                return asset(u.getPath());
+                String path = u.getPath() == null ? "" : u.getPath();
+                if (path.equals("/gif") || path.startsWith("/kbd/")) {
+                    WebResourceResponse r = path.equals("/gif") ? Gifs.fromLink(u.getQueryParameter("u")) : Gifs.fromKeyboard(path.substring(5));
+                    return r == null ? notFound() : r;
+                }
+                return asset(path);
             }
 
             @Override

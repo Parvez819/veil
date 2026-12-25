@@ -172,6 +172,24 @@ await run("11. profile photo", async () => {
   await A.click("#btn-settings"); await A.click('#sheet [data-act="face"]'); await act(A, "noface"); await B.waitForFunction(() => !document.querySelector("#chat-av").src.startsWith("data:image/jpeg"), null, { timeout: 10000 }); check("can be taken off again", true); await home(A); await openRow(A, "Rohan");
 });
 
+await run("11b. GIFs", async () => {
+  const gif = fs.readFileSync("tests/fixtures/ball.gif"), link = "https://static.klipy.com/ii/4e7b/79/82/LLPIOaT8.gif", asked = []; let up = true;
+  await ctx.route(/\/gif\?u=/, r => { asked.push([r.request().frame().page() === B ? "B" : "A", new URL(r.request().url()).searchParams.get("u")]); return up ? r.fulfill({ status: 200, contentType: "image/gif", body: gif }) : r.fulfill({ status: 404, body: "" }); });
+  await ctx.route(/\/kbd\/k1$/, r => r.fulfill({ status: 200, contentType: "image/gif", body: gif }));
+  const imgs = p => p.locator("#msgs .b:last-child img.ph-img"), isGif = p => p.evaluate(async () => { const i = [...document.querySelectorAll("#msgs img.ph-img")].pop(); return i ? (await (await fetch(i.src)).text()).slice(0, 4) : ""; });
+  await home(A); await openRow(A, "Rohan"); await home(B); await openRow(B, "Aanya");
+  await A.fill("#draft", link); await A.click("#send"); await A.waitForFunction(() => { const b = [...document.querySelectorAll("#msgs .b")].pop(); return b?.querySelector("img.ph-img"); }, null, { timeout: 8000 }); await B.waitForFunction(() => { const b = [...document.querySelectorAll("#msgs .b")].pop(); return b?.querySelector("img.ph-img"); }, null, { timeout: 10000 });
+  check("a pasted GIF link arrives as the GIF, still moving", (await isGif(B)) === "GIF8"); check("no link shown", !(await B.textContent("#msgs .b:last-child")).includes("klipy")); check("the other phone never contacts the GIF site", !asked.some(x => x[0] === "B")); await shot(B, "k20-gif");
+  await home(B); check("list says GIF", /GIF/.test(await B.textContent('#list .row:has-text("Aanya")'))); await openRow(B, "Aanya");
+  await A.focus("#draft"); await A.evaluate(() => window.veilGif("k1", "image/gif")); await A.waitForSelector("#tray .stage img"); check("one from the keyboard can be looked at first", (await A.textContent("#tray-send")).trim() === "Send"); const n = await B.locator("#msgs img.ph-img").count(); await A.click("#tray-send"); await B.waitForFunction(k => document.querySelectorAll("#msgs img.ph-img").length > k, n, { timeout: 10000 }); check("and keeps moving", (await isGif(B)) === "GIF8");
+  up = false; await A.fill("#draft", link); await A.click("#send"); await sees(B, "klipy.com"); check("without that site, the link still goes through", true); await home(B); await B.reload(); up = true; await reopened(B).catch(() => {}); 
+});
+
+await run("11c. a GIF link from an older app", async () => {
+  if (await covered(B)) { await door(B, "731942"); await reopened(B); } await openRow(B, "Aanya"); await B.waitForFunction(() => !document.querySelector("#msgs").textContent.includes("klipy") && [...document.querySelectorAll("#msgs img.ph-img")].pop()?.dataset.id.startsWith("gif:"), null, { timeout: 10000 }); check("shows as the GIF without a tap", true); await shot(B, "k21-giflink");
+  await B.locator('#msgs img[data-id^="gif:"]').last().click(); check("tap makes it large", await vis(B, "#viewer")); await back(B); await say(A, "https://evil.example/x.gif"); await sees(B, "evil.example"); check("links from other sites stay links", await B.locator('#msgs a[href="https://evil.example/x.gif"]').count() === 1); await home(A); await openRow(A, "Rohan");
+});
+
 await run("12. hidden chats", async () => {
   await home(B); const pin = async n => { for (const c of n) { await B.click(`#sheet .key[data-k="${c}"]`); await B.waitForTimeout(40); } await B.waitForTimeout(250); };
   await hold(B, '#list .row:has-text("Aanya")'); await act(B, "hide"); await act(B, "go"); await pin("1357"); await pin("1357"); await B.waitForTimeout(400); if (await vis(B, '#sheet [data-act="skip"]')) await act(B, "skip"); await home(B);
