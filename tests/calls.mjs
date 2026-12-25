@@ -13,17 +13,20 @@ const init = () => {
   const real = Date.now.bind(Date); window.__skew = 0; Date.now = () => real() + window.__skew;
   window.__native = { calls: [], crashed: 0 }; window.__pcs = [];
   const R = window.RTCPeerConnection; window.RTCPeerConnection = class extends R { constructor(c) { const turn = (c?.iceServers || []).filter(x => x.username); super(localStorage.getItem("relayOnly") ? { ...c, iceServers: turn, iceTransportPolicy: "relay" } : { ...c, iceServers: [] }); this.turn = turn; window.__pcs.push(this); } };
+  // Every camera opened on this phone; the pretend one stands in for both front and back.
+  window.__cams = []; const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async c => { if (!c.video) return gum(c); if (window.__noCam) throw new Error("no camera"); const back = !!c.video.facingMode?.exact, s = await gum({ video: { width: 640, height: 480 } }); window.__cams.push({ back, t: s.getVideoTracks()[0], others: window.__cams.filter(x => x.t.readyState === "live").length }); return s; };
   window.VeilNative = new Proxy({}, { get: (_, fn) => (...a) => {
     window.__native.calls.push([fn, ...a]);
     if (fn === "crash") { window.__native.crashed++; return true; }
-    return ({ version: "2.0.0", pushAvailable: false, takeOpen: "", notifyStatus: "on" })[fn] ?? true;
+    return ({ version: "2.0.0", camState: window.__camAsk ? "ask" : "granted", pushAvailable: false, takeOpen: "", notifyStatus: "on" })[fn] ?? true;
   } });
 };
 const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
 await ctx.addInitScript(init);
-const alerts = []; let passes = [];
-await ctx.route("https://notify.test/**", r => { let d = {}; try { d = r.request().postDataJSON() || {}; } catch {} alerts.push(d); r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(d.relay ? { ok: true, ice: passes } : { ok: true, sent: 1, ring: d.kind === "ring" }), headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } }); });
+const alerts = []; let passes = [], tight = false;
+await ctx.route("https://notify.test/**", r => { let d = {}; try { d = r.request().postDataJSON() || {}; } catch {} alerts.push(d); r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(d.relay ? { ok: true, ice: passes, tight } : { ok: true, sent: 1, ring: d.kind === "ring" }), headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } }); });
 async function open(tag) { const p = await ctx.newPage(); p.on("pageerror", e => errors.push(`${tag}: ${e.message}`)); p.setDefaultTimeout(8000); await p.goto(BASE); return p; }
 
 const vis = (p, s) => p.isVisible(s);
@@ -68,6 +71,9 @@ const over = p => until(p, () => document.querySelector("#call").hidden && docum
 const incoming = p => until(p, () => !!document.querySelector('#call:not([hidden]) [data-act="answer"]'));
 // Sound that has really arrived from the other page.
 const heard = async p => { const n = () => p.evaluate(async () => { const pc = window.__pcs.at(-1); let k = 0; (await pc.getStats()).forEach(s => { if (s.type === "inbound-rtp" && s.kind === "audio") k = s.packetsReceived; }); return k; }); const a = await n(); await sleep(700); return (await n()) - a; };
+// Pictures that have really arrived and are playing.
+const seen = async p => { const n = () => p.evaluate(() => { const v = document.querySelector("#cv-them"); return v.hidden ? -1 : v.getVideoPlaybackQuality().totalVideoFrames; }); await until(p, () => { const v = document.querySelector("#cv-them"); return !v.hidden && v.videoWidth > 0 && v.getVideoPlaybackQuality().totalVideoFrames > 2; }, null, 8000); const a = await n(); await sleep(900); const b = await n(); return a >= 0 && b > a; };
+const camsOn = p => p.evaluate(() => window.__cams.filter(c => c.t.readyState === "live").length);
 const chat = async (p, name) => { await back(p, 3); await p.click(`#list .row:has-text("${name}")`); await p.waitForSelector("#chat-top:not([hidden])"); };
 const bubbles = p => p.$$eval("#msgs .cl", e => e.map(x => x.querySelector("b").textContent + "|" + x.querySelector("small").textContent));
 const people = [["Aanya Rao", "aanya", "482916"], ["Rohan Mehta", "rohan", "731942"], ["Meera Iyer", "meera", "593817"]], P = {};
@@ -146,6 +152,28 @@ await run("9. hidden chats ring without a name", async () => {
   await B.click("#btn-settings"); await B.click('#sheet [data-act="calls"]'); check("nor does the list of calls", !(await B.textContent("#page")).includes("Aanya")); await back(B);
   await B.fill("#search-pin", "4071"); await sleep(1300); check("with the PIN the name shows", (await B.textContent("#callbar")).includes("Aanya")); await A.click('#call [data-act="end"]'); await over(A); await over(B); await B.evaluate(() => document.querySelector("#vault-lock").click());
 });
+await run("9a. video calls", async () => {
+  await back(A, 2); await back(B, 2); if (await vis(B, "#vault-lock")) await B.click("#vault-lock");
+  await chat(A, "Rohan"); await A.click("#chat-video"); check("caller sees their own camera while it rings", await until(A, () => !document.querySelector("#cv-me").hidden && document.querySelector("#cv-me").videoWidth > 0)); await A.screenshot({ path: `${SHOTS}/video-out.png` });
+  check("it rings as a video call", await incoming(B) && (await line(B)) === "Video call" || !!(await vis(B, '#call [data-act="voice"]'))); check("their camera is off until they answer", (await camsOn(B)) === 0); check("can be answered without video", await vis(B, '#call [data-act="voice"]')); await B.screenshot({ path: `${SHOTS}/video-in.png` });
+  await B.click('#call [data-act="answer"]'); check("both are talking", await talking(A) && await talking(B)); check("both see each other", await seen(A) && await seen(B)); check("and hear each other", await heard(A) > 5 && await heard(B) > 5);
+  check("speaker by itself, screen stays on", (await natives(A, "callLoud")).length > 0 && (await last(A, "keepScreenOn"))[0] === true); await A.screenshot({ path: `${SHOTS}/video-call.png` });
+  await A.click('#call [data-act="flip"]'); await sleep(700); check("switching camera: never two at once, one connection", await A.evaluate(() => window.__cams.at(-1).back && window.__cams.at(-1).others === 0) && (await camsOn(A)) === 1 && await seen(B)); check("the back camera isn't mirrored", await A.evaluate(() => !document.querySelector("#cv-me").classList.contains("flip")));
+  await A.click('#call [data-act="sudoku"]'); await sleep(500); check("Sudoku on top: camera off, voice goes on", (await camsOn(A)) === 0 && await covered(A) && !(await vis(A, "#cv-me")) && !(await vis(A, "#cv-them")) && await heard(B) > 5); check("the screen may sleep again as Sudoku decides", await until(B, () => document.querySelector("#cv-them").hidden));
+  await door(A, "482916"); check("back in the call the camera is on again", await until(A, () => !document.querySelector("#cv-me").hidden) && await seen(B));
+  await A.click('#call [data-act="min"]'); await sleep(400); check("reading messages: camera off, bar shows", (await camsOn(A)) === 0 && await vis(A, "#callbar")); await A.click("#callbar"); check("and on again", await seen(B));
+  await A.evaluate(() => window.veilPause()); await sleep(400); check("in another app the camera is off", (await camsOn(A)) === 0); await A.evaluate(() => window.veilResume()); await sleep(200); if (await covered(A)) await door(A, "482916"); check("on return it's on", await until(A, () => !document.querySelector("#cv-me").hidden));
+  await A.click('#call [data-act="cam"]'); await B.click('#call [data-act="cam"]'); check("both off: a voice call again", await until(A, () => !document.querySelector("#call").classList.contains("vid")) && await until(B, () => !document.querySelector("#call").classList.contains("vid")) && await heard(A) > 5 && (await camsOn(A)) + (await camsOn(B)) === 0);
+  await A.click('#call [data-act="end"]'); await over(A); await over(B); await sleep(500); await chat(A, "Rohan"); check("the chat says video call", /^Video call\|\d+ sec$/.test((await bubbles(A)).at(-1)), (await bubbles(A)).at(-1)); check("no camera left on", (await camsOn(A)) + (await camsOn(B)) === 0);
+});
+await run("9a2. voice first, video later", async () => {
+  await A.click("#chat-call"); await incoming(B); await B.click('#call [data-act="answer"]'); await talking(A); const n = await B.evaluate(() => window.__cams.length); await A.click('#call [data-act="cam"]'); check("one turns video on: the other sees it", await seen(B)); check("their own camera stays off", (await B.evaluate(() => window.__cams.length)) === n && await vis(A, "#call .cwho")); await A.screenshot({ path: `${SHOTS}/video-one.png` }); await B.screenshot({ path: `${SHOTS}/video-one-b.png` });
+  await B.click('#call [data-act="cam"]'); check("then both", await seen(A)); await B.click('#call [data-act="end"]'); await over(A); await over(B);
+  await A.click("#chat-video"); await incoming(B); await B.click('#call [data-act="voice"]'); check("answered without video: they see, aren't seen", await seen(B) && (await camsOn(B)) === 0); await A.click('#call [data-act="end"]'); await over(A); await over(B);
+  await A.click("#chat-video"); await incoming(B); await sleep(300); await A.click('#call [data-act="end"]'); await over(A); await over(B); await sleep(1800); check("a missed call in a hidden chat isn't mentioned", !(await B.evaluate(() => document.querySelector("#list").textContent)).includes("Missed video call")); await B.fill("#search-pin", "4071"); await sleep(1300); check("missed video call", (await B.evaluate(() => document.body.innerText)).includes("Missed video call"));
+  await B.evaluate(() => { window.__noCam = true; }); await A.click("#chat-video"); await incoming(B); await B.click('#call [data-act="answer"]'); check("no camera there: the call works and says so", await talking(B) && await until(B, () => document.querySelector("#toast").textContent.includes("camera")) && await seen(B)); await A.click('#call [data-act="end"]'); await over(A); await over(B); await B.evaluate(() => { window.__noCam = false; });
+  await A.evaluate(() => { window.__camAsk = true; }); await A.click("#chat-video"); await sleep(400); check("Android is asked for the camera first", (await natives(A, "askCam")).length === 1 && !(await vis(A, "#call"))); await A.evaluate(() => window.veilCam(false)); check("refused: a voice call instead", await incoming(B) && (await camsOn(A)) === 0 && await vis(A, '#call [data-act="msg"]')); await A.click('#call [data-act="end"]'); await over(A); await over(B); await A.evaluate(() => { window.__camAsk = false; });
+});
 await run("9b. phones that can't reach each other go through the relay", async () => {
   let Turn; try { Turn = require("/tmp/turn/node_modules/node-turn"); } catch { return console.log("   (skipped: npm i node-turn in /tmp/turn to run a relay here)"); }
   const ip = Object.values((await import("node:os")).networkInterfaces()).flat().find(i => i.family === "IPv4" && !i.internal).address;
@@ -155,7 +183,9 @@ await run("9b. phones that can't reach each other go through the relay", async (
   passes = [{ urls: [`turn:${ip}:34780?transport=udp`], username: "pass1", credential: "word1" }];
   await A.click("#chat-call"); await incoming(B); await B.click('#call [data-act="answer"]'); check("with one they talk", await talking(A) && await talking(B)); check("and hear each other", await heard(A) > 5 && await heard(B) > 5);
   check("the sound really goes through the relay", await A.evaluate(async () => { let ok = false; const st = await window.__pcs.at(-1).getStats(); st.forEach(s => { if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") ok ||= st.get(s.localCandidateId)?.candidateType === "relay"; }); return ok; }));
+  await A.click('#call [data-act="cam"]'); check("video goes through it too, kept small", await seen(B) && await A.evaluate(() => { const s = window.__pcs.at(-1).getSenders().find(x => x.track?.kind === "video"); return s.getParameters().encodings[0].maxBitrate <= 160000; }));
   const n = alerts.filter(a => a.relay).length; await A.click('#call [data-act="end"]'); await over(A); await over(B); await A.click("#chat-call"); await incoming(B); await A.click('#call [data-act="end"]'); await over(A); await over(B); check("the pass is kept, not asked for every time", alerts.filter(a => a.relay).length === n);
+  tight = true; await A.evaluate(() => { window.__skew = 2 * 3600e3; }); await A.click("#chat-call"); await sleep(700); await A.evaluate(() => { window.__skew = 0; }); await A.click('#call [data-act="end"]'); await over(A); await over(B); await A.click("#chat-call"); await incoming(B); await B.click('#call [data-act="answer"]'); await talking(A); await sleep(500); const relayAsked = alerts.filter(a => a.relay).length > n; await A.click('#call [data-act="cam"]'); await sleep(400); check("relay nearly used up: video is refused, voice goes on", relayAsked && (await camsOn(A)) === 0 && (await A.textContent("#toast")).includes("Video isn't available") && await heard(B) > 5, String(relayAsked)); await A.click('#call [data-act="end"]'); await over(A); await over(B); await A.evaluate(() => { window.__skew = 0; });
   await A.evaluate(() => localStorage.removeItem("relayOnly")); server.stop();
 });
 await run("10. nobody is there", async () => {

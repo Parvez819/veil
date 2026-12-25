@@ -11,6 +11,15 @@ export function current(state, now) {
   const good = (state?.list || []).filter(p => now - p.made < LIFE_S * 1000 - HOUR);
   return (good.find(p => now - p.made > READY_MS) || good[0])?.ice || [];
 }
+// Share of this month's free data that's used, looked at twice an hour. Past the mark, video keeps off the relay.
+export const USED_MS = 30 * 60e3, TIGHT = .6;
+export const lookDue = (state, now) => now - (state?.usedAt || 0) > USED_MS;
+export async function usedShare({ app, key, get = fetch }) {
+  const r = await get(`https://${app}.metered.live/api/v1/turn/current_usage?secretKey=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`relay usage ${r.status}`);
+  const d = await r.json(), all = Number(d.quotaInGB);
+  return all > 0 ? Math.min(1, (Number(d.usageInGB) || 0) / all) : 0;
+}
 // One entry for the browser: direct over UDP first, then the ways that get through strict networks.
 export function compact(servers) {
   const turn = (Array.isArray(servers) ? servers : []).filter(s => typeof s?.urls === "string" && /^turns?:/.test(s.urls) && s.username && s.credential);

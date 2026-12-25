@@ -98,7 +98,8 @@ functions.http("notify", async (req, res) => {
     const from = user.uid;
     if (req.body?.relay === true) { // a phone about to call, or being called
       const s = await db.doc("relay/now").get();
-      return res.json({ ok: true, ice: relay.current(s.exists ? s.data() : null, Date.now()) });
+      const d = s.exists ? s.data() : null;
+      return res.json({ ok: true, ice: relay.current(d, Date.now()), tight: (d?.used || 0) > relay.TIGHT });
     }
     const to = typeof req.body?.to === "string" ? req.body.to : "";
     if (!UID.test(to)) return res.status(400).json({ error: "to" });
@@ -119,10 +120,14 @@ async function keepRelay() {
   const app = process.env.METERED_APP, key = process.env.METERED_SECRET, now = Date.now();
   if (!app || !key) return;
   const ref = db.doc("relay/now"), snap = await ref.get(), state = snap.exists ? snap.data() : {};
+  if (relay.lookDue(state, now)) {
+    state.usedAt = now;
+    try { state.used = await relay.usedShare({ app, key }); } finally { await ref.set(state); }
+  }
   if (!relay.due(state, now)) return;
   await ref.set({ ...state, tried: now });
   const pass = await relay.newPass({ app, key, now });
-  await ref.set({ list: [pass, ...(state.list || [])].slice(0, 2), tried: now });
+  await ref.set({ ...state, list: [pass, ...(state.list || [])].slice(0, 2), tried: now });
 }
 
 // Sends scheduled messages that are due. Google Cloud Scheduler calls this once a minute; nobody else can.

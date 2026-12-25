@@ -28,3 +28,7 @@ test("the key is only in the server's settings, never in the app, its answers or
   assert.equal((js.match(/METERED_SECRET/g) || []).length, 1); assert.ok(!/metered/i.test(app)); assert.ok(!/console\.\w+\([^)]*METERED/.test(js));
   assert.match(fs.readFileSync("firestore.rules", "utf8"), /match \/databases/); assert.ok(!/relay/.test(fs.readFileSync("firestore.rules", "utf8")), "no rule opens the stored pass to phones");
 });
+test("knows when most of the month is used, so video leaves the rest to voices", async () => {
+  const get = d => async () => ({ ok: true, json: async () => d }); assert.equal(await R.usedShare({ app: "a", key: "k", get: get({ quotaInGB: .5, usageInGB: .4 }) }), .8); assert.equal(await R.usedShare({ app: "a", key: "k", get: get({ quotaInGB: .5, usageInGB: 9 }) }), 1); assert.equal(await R.usedShare({ app: "a", key: "k", get: get({}) }), 0);
+  assert.equal(R.lookDue({}, now), true); assert.equal(R.lookDue({ usedAt: now - 60e3 }, now), false); assert.ok(.8 > R.TIGHT);
+});

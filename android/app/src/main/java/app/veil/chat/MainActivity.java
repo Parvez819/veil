@@ -75,6 +75,8 @@ public class MainActivity extends Activity {
     private static final int REQ_MIC = 8;
     private PermissionRequest pendingMic;
     private static final int REQ_MIC_ASK = 10;
+    private static final int REQ_CAM_ASK = 11;
+    private static final int REQ_CAM_PHOTO = 12;
     // Home or Recents pressed. The web side only acts on it while a picker or prompt is on top.
     private final BroadcastReceiver homeKey = new BroadcastReceiver() {
         @Override
@@ -117,11 +119,16 @@ public class MainActivity extends Activity {
 
         web.addJavascriptInterface(new Bridge(), "VeilNative");
         web.setWebChromeClient(new WebChromeClient() {
-            // The page asks for the microphone to record voice messages. Only the
-            // microphone is granted, and only after the user agrees to Android's prompt.
+            // The page asks for the microphone for voice messages and calls, and for the camera for video
+            // calls. Only those two are granted, and only after the person agreed to Android's prompt.
             @Override
             public void onPermissionRequest(PermissionRequest req) {
-                boolean mic = false;
+                boolean mic = false, cam = false;
+                for (String r : req.getResources()) if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) cam = true;
+                if (cam) { // asked for on its own; the page asks for Android's permission first (askCam)
+                    if (allowed("android.permission.CAMERA")) req.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE}); else req.deny();
+                    return;
+                }
                 for (String r : req.getResources()) if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) mic = true;
                 if (!mic) { req.deny(); return; }
                 if (checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED) {
@@ -140,16 +147,15 @@ public class MainActivity extends Activity {
                 pendingCamera = params.isCaptureEnabled();
                 String[] types = params.getAcceptTypes();
                 pendingVideo = types != null && types.length > 0 && types[0] != null && types[0].startsWith("video/");
+                // Android wants the camera permission before another app may take the photo, because this app has video calls.
+                if (pendingCamera && !allowed("android.permission.CAMERA")) {
+                    requestPermissions(new String[]{"android.permission.CAMERA"}, REQ_CAM_PHOTO);
+                    return true;
+                }
                 try {
                     Intent i;
                     if (pendingCamera) {
-                        File photo = cameraFile();
-                        photo.getParentFile().mkdirs();
-                        photo.delete();
-                        Uri out = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".camera", photo);
-                        i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out);
-                        i.setClipData(ClipData.newRawUri("", out));
-                        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        i = photoIntent();
                     } else {
                         i = params.createIntent();
                         if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -233,6 +239,22 @@ public class MainActivity extends Activity {
         setVolumeControlStream(android.media.AudioManager.USE_DEFAULT_STREAM_TYPE);
     }
 
+    private boolean allowed(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Opens the phone's camera app for one photo. */
+    private Intent photoIntent() {
+        File photo = cameraFile();
+        photo.getParentFile().mkdirs();
+        photo.delete();
+        Uri out = FileProvider.getUriForFile(this, getPackageName() + ".camera", photo);
+        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out);
+        i.setClipData(ClipData.newRawUri("", out));
+        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return i;
+    }
+
     private String notifyState() {
         boolean on = NotificationManagerCompat.from(this).areNotificationsEnabled();
         if (on) return "on";
@@ -254,6 +276,20 @@ public class MainActivity extends Activity {
         if (code == REQ_MIC_ASK) {
             boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
             web.evaluateJavascript("window.veilMic && window.veilMic(" + ok + ")", null);
+            return;
+        }
+        if (code == REQ_CAM_ASK) {
+            web.evaluateJavascript("window.veilCam && window.veilCam(" + allowed("android.permission.CAMERA") + ")", null);
+            return;
+        }
+        if (code == REQ_CAM_PHOTO) {
+            if (pendingFile == null) return;
+            try {
+                if (allowed("android.permission.CAMERA")) { startActivityForResult(photoIntent(), REQ_FILE); return; }
+                web.evaluateJavascript("window.veilNoCam && window.veilNoCam()", null);
+            } catch (Exception ignored) { }
+            pendingFile.onReceiveValue(null);
+            pendingFile = null;
             return;
         }
         if (code != REQ_NOTIFY) return;
@@ -545,6 +581,23 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String micState() {
             return checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED ? "granted" : "ask";
+        }
+
+        @JavascriptInterface
+        public String camState() {
+            return allowed("android.permission.CAMERA") ? "granted" : "ask";
+        }
+
+        @JavascriptInterface
+        public boolean askCam() {
+            runOnUiThread(() -> requestPermissions(new String[]{"android.permission.CAMERA"}, REQ_CAM_ASK));
+            return true;
+        }
+
+        /** Video started: use the speaker unless a headset is connected. */
+        @JavascriptInterface
+        public boolean callLoud() {
+            return callAudio.loud();
         }
 
         @JavascriptInterface

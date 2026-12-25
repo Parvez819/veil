@@ -2,7 +2,9 @@
 // This file only decides what happens when; the app gives it a way to post sealed notes to the other phone
 // (post), the microphone (mic), the browser's connection class (RTC) and helpers for finding a way (ice). Notes replace each other, so each
 // one carries everything the other side needs. Only the caller ever makes offers.
-//   caller:  { c: call id, r: "a", s: "ring" | "up" | "end", o: { n, sdp }, i: { n, l }, b: beat }
+// Every call has a place for a picture from the start, empty until someone turns their camera on, so video
+// can come and go without connecting again. m: 1 in a note while that side's camera is on.
+//   caller:  { c: call id, r: "a", s: "ring" | "up" | "end", o: { n, sdp }, i: { n, l }, b: beat, v: 1 for a video call }
 //   other:   { c, r: "b", s: "ringing" | "ans" | "end", a: { n, sdp }, i: { n, l }, q: times it asked for a new offer }
 //   the end: { c, r, s: "end", w: "end" | "miss" | "no" | "busy" | "fail" }
 export const RING_MS = 60000;   // how long a call rings
@@ -16,9 +18,10 @@ export const isLive = (ts, seen, now = Date.now()) => Math.abs(now - ts) < RING_
 // Both called each other at the same moment: the smaller id stays the caller.
 export const keepsMine = (me, peer) => me < peer;
 
-export function createCall({ id, role, post, on, mic, RTC, ice = async () => [], play = () => {}, now = Date.now, wait = setTimeout, stop = clearTimeout }) {
-  const me = { id, role, st: "new", why: "", upAt: 0, endAt: 0, muted: false };
-  let pc = null, stream = null, out = { c: id, r: role }, n = 0, cands = [], theirN = 0, offer = null, asked = 0, seenAsk = 0, used = 0, pend = null, chain = Promise.resolve();
+export function createCall({ id, role, post, on, mic, RTC, ice = async () => [], cam = null, video = false, lite = () => false, changed = () => {}, play = () => {}, now = Date.now, wait = setTimeout, stop = clearTimeout }) {
+  const me = { id, role, st: "new", why: "", upAt: 0, endAt: 0, muted: false, cam: false, theirCam: false, face: "user", preview: null, wasVideo: !!video, relayed: false };
+  let pc = null, stream = null, out = { c: id, r: role }, n = 0, cands = [], theirN = 0, offer = null, asked = 0, seenAsk = 0, used = 0, pend = null, chain = Promise.resolve(), line = null, shots = Promise.resolve();
+  if (video) out.v = 1;
   const T = {}, set = (k, f, ms) => { stop(T[k]); T[k] = wait(f, ms); }, clear = k => { stop(T[k]); delete T[k]; };
   const over = () => me.st === "over";
   const say = (st, why = "") => { if (over() || (me.st === st && me.why === why)) return; me.st = st; me.why = why; on(st, why); };
@@ -29,18 +32,49 @@ export function createCall({ id, role, post, on, mic, RTC, ice = async () => [],
     const servers = await ice().catch(() => []); if (over()) return;
     pc = new RTC({ iceServers: servers, bundlePolicy: "max-bundle" });
     for (const t of stream.getTracks()) { t.enabled = !me.muted; pc.addTrack(t, stream); }
+    if (role === "a") { line = pc.addTransceiver("video", { direction: "sendrecv" }); await showCam(); }
     pc.onicecandidate = e => { if (!e.candidate || !e.candidate.candidate) return; cands.push({ candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex }); out.i = { n: role === "a" ? n : theirN, l: [...cands] }; soon(); };
-    pc.ontrack = e => play(e.streams[0] || new MediaStream([e.track]));
+    pc.ontrack = e => play(e.track);
     pc.onconnectionstatechange = () => {
       const s = pc?.connectionState; if (over()) return;
-      if (s === "connected") { thrift(); clear("give"); clear("retry"); clear("ring"); clear("beat"); if (!me.upAt) me.upAt = now(); say("up"); if (role === "a" && out.s !== "up") { out.s = "up"; soon(); } }
+      if (s === "connected") { way(); clear("give"); clear("retry"); clear("ring"); clear("beat"); if (!me.upAt) me.upAt = now(); say("up"); if (role === "a" && out.s !== "up") { out.s = "up"; soon(); } }
       else if (s === "disconnected") { if (!T.retry) set("retry", () => { delete T.retry; recover(); }, RETRY_MS); }
       else if (s === "failed") { clear("retry"); recover(); }
     };
   }
   // Clear speech needs little, and some calls go through a relay with a monthly limit.
+  const cap = (sender, o) => { try { const p = sender.getParameters(); if (p.encodings?.[0]) { Object.assign(p.encodings[0], o); sender.setParameters(p).catch(() => {}); } } catch {} };
   function thrift() {
-    for (const s of pc.getSenders?.() || []) if (s.track?.kind === "audio") try { const p = s.getParameters(); if (p.encodings?.[0]) { p.encodings[0].maxBitrate = 28000; s.setParameters(p).catch(() => {}); } } catch {}
+    for (const x of pc?.getSenders?.() || []) if (x.track?.kind === "audio") cap(x, { maxBitrate: 28000 });
+    if (line && me.cam) cap(line.sender, me.relayed ? { maxBitrate: 140000, maxFramerate: 15, scaleResolutionDownBy: 4 } : lite() ? { maxBitrate: 380000, maxFramerate: 24, scaleResolutionDownBy: 2 } : { maxBitrate: 1300000, maxFramerate: 30, scaleResolutionDownBy: 1 });
+  }
+  // Whether this connection goes straight to the other phone or through the relay.
+  async function way() {
+    try {
+      const all = await pc.getStats(); let pair = null;
+      all.forEach(x => { if (x.type === "transport" && x.selectedCandidatePairId) pair = all.get(x.selectedCandidatePairId); });
+      const was = me.relayed; me.relayed = [pair?.localCandidateId, pair?.remoteCandidateId].some(i => all.get(i)?.candidateType === "relay");
+      if (was !== me.relayed) changed();
+    } catch {}
+    if (!over()) thrift();
+  }
+  // Puts my picture into the call, or takes it out.
+  async function showCam() {
+    if (!line) return;
+    await line.sender.replaceTrack(me.preview?.getVideoTracks()[0] || null).catch(() => {}); thrift();
+  }
+  const shut = () => { me.preview?.getTracks().forEach(t => t.stop()); me.preview = null; me.cam = false; };
+  async function shoot(want, face) {
+    if (over() || (want === me.cam && face === me.face)) return me.cam === want;
+    let ok = true; const old = me.face; shut();
+    if (want) {
+      const open = async f => { const x = await cam(f); if (over()) { x.getTracks().forEach(t => t.stop()); return false; } me.preview = x; me.face = f; me.cam = me.wasVideo = true; return true; };
+      try { ok = await open(face); } catch { ok = false; if (face !== old && !over()) await open(old).catch(() => {}); } // phones open one camera at a time
+    }
+    if (over()) return false;
+    await showCam(); if (me.cam) out.m = 1; else delete out.m;
+    if (out.s && !over()) flush();
+    changed(); return ok;
   }
   function recover() {
     if (over() || pc?.connectionState === "connected") return;
@@ -63,6 +97,7 @@ export function createCall({ id, role, post, on, mic, RTC, ice = async () => [],
     if (!offer || offer.n <= theirN || over()) return;
     const o = offer; cands = []; used = 0; delete out.i; theirN = o.n;
     await pc.setRemoteDescription({ type: "offer", sdp: o.sdp });
+    if (!line && (line = pc.getTransceivers().find(x => x.receiver?.track?.kind === "video") || null)) { line.direction = "sendrecv"; await showCam(); }
     const d = await pc.createAnswer(); await pc.setLocalDescription(d);
     if (over()) return;
     out.s = "ans"; out.a = { n: o.n, sdp: d.sdp }; flush();
@@ -76,6 +111,7 @@ export function createCall({ id, role, post, on, mic, RTC, ice = async () => [],
   async function got(b) {
     if (over() || !b || b.c !== id || b.r === role) return;
     if (b.s === "end") return finish(b.w || "end", false);
+    if (!!b.m !== me.theirCam) { me.theirCam = !!b.m; if (b.m) me.wasVideo = true; changed(); }
     if (role === "a") {
       if (b.s === "ringing") { if (me.st === "calling") say("ringing"); return; }
       if (b.s !== "ans") return;
@@ -98,7 +134,7 @@ export function createCall({ id, role, post, on, mic, RTC, ice = async () => [],
     me.endAt = now(); out = { c: id, r: role, s: "end", w: why };
     if (tell) post({ ...out });
     if (pc) { pc.onicecandidate = pc.ontrack = pc.onconnectionstatechange = null; try { pc.close(); } catch {} pc = null; }
-    stream?.getTracks().forEach(t => t.stop()); stream = null;
+    stream?.getTracks().forEach(t => t.stop()); stream = null; shut(); line = null; me.theirCam = false;
     say("over", why);
   }
 
@@ -125,6 +161,10 @@ export function createCall({ id, role, post, on, mic, RTC, ice = async () => [],
   me.end = () => finish(me.upAt ? "end" : role === "a" ? "miss" : me.st === "in" ? "no" : "end");
   me.leave = why => finish(why, false); // stop here without telling: answered on another phone
   me.mute = on => { me.muted = !!on; stream?.getTracks().forEach(t => { t.enabled = !on; }); };
+  // One change of camera at a time. Gives false when the camera couldn't be used.
+  me.setCam = on => (shots = shots.then(() => shoot(!!on, me.face)).catch(() => false));
+  me.flip = () => (shots = shots.then(() => (me.cam ? shoot(true, me.face === "user" ? "environment" : "user") : false)).catch(() => false));
+  me.tune = () => { if (pc && !over()) thrift(); };
   me.secs = () => (me.upAt ? Math.max(0, Math.round(((me.endAt || now()) - me.upAt) / 1000)) : 0);
   return me;
 }

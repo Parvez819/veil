@@ -13,19 +13,24 @@ const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(
 class RTC {
   static all = []; constructor(cfg) { this.cfg = cfg; this.connectionState = "new"; this.added = []; this.got = []; RTC.all.push(this); }
   addTrack(t) { this.added.push(t); }
+  addTransceiver(kind, o) { return this.line(kind, o.direction); }
+  line(kind, direction) { const x = { direction, receiver: { track: { kind } }, sender: { track: null, set: [], async replaceTrack(n) { this.track = n; this.set.push(n && n.id); }, getParameters: () => ({ encodings: [{}] }), async setParameters(p) { this.params = p.encodings[0]; } } }; (this.lines ||= []).push(x); return x; }
+  getTransceivers() { return this.lines || []; } getSenders() { return []; }
+  async getStats() { return new Map(Object.entries(this.stats || {})); }
   async createOffer(o = {}) { this.offers = (this.offers || 0) + 1; return { type: "offer", sdp: `offer${this.offers}${o.iceRestart ? "r" : ""}` }; }
   async createAnswer() { return { type: "answer", sdp: "answer-to-" + this.remoteDescription.sdp }; }
   async setLocalDescription(d) { this.localDescription = d; this.onicecandidate?.({ candidate: { candidate: "cand-" + d.sdp, sdpMid: "0", sdpMLineIndex: 0 } }); }
-  async setRemoteDescription(d) { this.remoteDescription = d; }
+  async setRemoteDescription(d) { this.remoteDescription = d; if (d.type === "offer" && !this.lines) this.line("video", "recvonly"); }
   async addIceCandidate(c) { if (!this.remoteDescription) throw new Error("too early"); this.got.push(c.candidate); }
   close() { this.closed = true; } state(s) { this.connectionState = s; this.onconnectionstatechange?.(); }
 }
+let shots = 0; const cam = log => async face => { const t = { id: `${face}${++shots}`, kind: "video", enabled: true, stopped: false, stop() { this.stopped = true; log?.push("off " + this.id); } }; log?.push("on " + t.id); return { t, getTracks: () => [t], getVideoTracks: () => [t] }; };
 const stream = () => { const t = { enabled: true, stopped: false, stop() { this.stopped = true; } }; return { t, getTracks: () => [t] }; };
-function pair({ micA, micB, link = true } = {}) {
+function pair({ micA, micB, link = true, camA, camB, video = false, lite = () => false } = {}) {
   const k = clock(), sA = stream(), sB = stream(), log = { a: [], b: [], fromA: [], fromB: [] }; RTC.all = [];
-  const base = { id: "call1", RTC, now: k.now, wait: k.wait, stop: k.stop };
-  const a = C.createCall({ ...base, role: "a", mic: micA || (async () => sA), on: (s, w) => log.a.push(w ? `${s}:${w}` : s), post: b => { log.fromA.push(b); if (link) b_.got(JSON.parse(JSON.stringify(b))); } });
-  const b_ = C.createCall({ ...base, role: "b", mic: micB || (async () => sB), on: (s, w) => log.b.push(w ? `${s}:${w}` : s), post: b => { log.fromB.push(b); if (link) a.got(JSON.parse(JSON.stringify(b))); } });
+  const base = { id: "call1", RTC, lite, now: k.now, wait: k.wait, stop: k.stop };
+  const a = C.createCall({ ...base, role: "a", video, cam: camA || cam(), mic: micA || (async () => sA), on: (s, w) => log.a.push(w ? `${s}:${w}` : s), post: b => { log.fromA.push(b); if (link) b_.got(JSON.parse(JSON.stringify(b))); } });
+  const b_ = C.createCall({ ...base, role: "b", cam: camB || cam(), mic: micB || (async () => sB), on: (s, w) => log.b.push(w ? `${s}:${w}` : s), post: b => { log.fromB.push(b); if (link) a.got(JSON.parse(JSON.stringify(b))); } });
   return { k, a, b: b_, sA, sB, log, pcs: () => RTC.all };
 }
 const upCall = async () => { const p = pair(); await p.a.call(); p.b.ring(); await p.k.go(500); await p.b.answer(); await p.k.go(500); p.pcs().forEach(x => x.state("connected")); await p.k.go(300); return p; };
@@ -95,4 +100,34 @@ test("waits for a way through the network, and goes on without one", async () =>
   RTC.all = []; slow.call(); await settle(); assert.equal(RTC.all.length, 0); give([{ urls: "turn:x" }]); await settle(); assert.deepEqual(RTC.all[0].cfg.iceServers, [{ urls: "turn:x" }]);
   const q = C.createCall({ id: "c8", role: "a", RTC, now: p.k.now, wait: p.k.wait, stop: p.k.stop, mic: async () => stream(), on() {}, post() {}, ice: async () => { throw new Error("no"); } }); RTC.all = []; await q.call(); assert.deepEqual(RTC.all[0].cfg.iceServers, []);
   let g2; const s = stream(), end = C.createCall({ id: "c7", role: "a", RTC, now: p.k.now, wait: p.k.wait, stop: p.k.stop, mic: async () => s, on() {}, post() {}, ice: () => new Promise(r => { g2 = r; }) }); RTC.all = []; end.call(); await settle(); end.end(); g2([]); await settle(); assert.equal(RTC.all.length, 0, "cancelled meanwhile: nothing opens"); assert.ok(s.t.stopped);
+});
+
+test("video can be turned on and off by either side in any call, without a new connection", async () => {
+  const p = await upCall(), [x, y] = p.pcs(); assert.equal(x.lines[0].direction, "sendrecv"); assert.equal(y.lines[0].direction, "sendrecv", "the other side can send too"); assert.equal(p.b.theirCam, false);
+  assert.equal(await p.a.setCam(true), true); await p.k.go(300); assert.equal(p.a.cam, true); assert.equal(p.b.theirCam, true); assert.equal(p.b.cam, false, "their own camera stays off"); assert.match(x.lines[0].sender.track.id, /^user/);
+  await p.b.setCam(true); await p.k.go(300); assert.equal(p.a.theirCam, true); const t = x.lines[0].sender.track;
+  await p.a.setCam(false); await p.k.go(300); assert.equal(p.b.theirCam, false); assert.ok(t.stopped, "the camera is really off"); assert.equal(x.lines[0].sender.track, null); assert.equal(x.offers, 1); assert.ok(p.a.wasVideo && p.b.wasVideo);
+});
+test("a video call: the picture is ready while it rings, and nobody sees it before it's answered", async () => {
+  const p = pair({ video: true }); await p.a.setCam(true); await p.a.call(); assert.equal(p.log.fromA[0].v, 1); p.b.ring(); await p.k.go(500); assert.equal(p.a.cam, true); assert.ok(p.a.preview); assert.equal(p.b.cam, false); assert.equal(p.pcs().length, 1);
+  await p.b.answer(); await p.b.setCam(true); await p.k.go(500); p.pcs().forEach(c => c.state("connected")); await p.k.go(300); assert.ok(p.a.theirCam && p.b.theirCam); assert.match(p.pcs()[0].lines[0].sender.track.id, /^user/); assert.match(p.pcs()[1].lines[0].sender.track.id, /^user/);
+});
+test("switching between front and back closes one camera before opening the other", async () => {
+  const log = [], p = pair({ camA: cam(log) }); await p.a.call(); await p.a.setCam(true); await p.a.flip(); assert.deepEqual(log.map(s => s.replace(/\d+/, "")), ["on user", "off user", "on environment"]); assert.equal(p.a.face, "environment"); assert.match(p.pcs()[0].lines[0].sender.track.id, /^environment/);
+  p.a.end(); assert.match(log.at(-1), /^off environment/);
+});
+test("no camera, or only one: the call goes on", async () => {
+  let n = 0; const p = await upCall(), only = pair({ camA: async f => { n++; if (f === "environment") throw new Error("none"); return cam()(f); } }); await only.a.call(); await only.a.setCam(true); assert.equal(await only.a.flip(), false); assert.equal(only.a.face, "user"); assert.equal(only.a.cam, true, "back to the one that works");
+  const none = pair({ camA: async () => { throw new Error("no"); } }); await none.a.call(); assert.equal(await none.a.setCam(true), false); assert.equal(none.a.cam, false); assert.equal(none.a.st, "calling"); p.a.end();
+});
+test("hanging up while the camera opens leaves no camera on", async () => {
+  let give; const log = [], p = pair({ camA: () => new Promise(r => { give = async () => r(await cam(log)("user")); }) }); await p.a.call(); const q = p.a.setCam(true); await settle(); p.a.end(); await give(); assert.equal(await q, false); assert.match(log.at(-1), /^off/); assert.equal(p.a.cam, false);
+});
+test("lighter video when saving data, and lightest through the relay", async () => {
+  const relayed = { T: { type: "transport", selectedCandidatePairId: "P" }, P: { type: "candidate-pair", localCandidateId: "L", remoteCandidateId: "R" }, L: { candidateType: "srflx" }, R: { candidateType: "relay" } };
+  const run = async (lite, stats) => { const p = pair({ lite: () => lite }); await p.a.call(); p.b.ring(); await p.k.go(300); await p.b.answer(); await p.k.go(300); p.pcs()[0].stats = stats; p.pcs().forEach(c => c.state("connected")); await p.k.go(300); await p.a.setCam(true); await settle(); return [p.pcs()[0].lines[0].sender.params.maxBitrate, p.a.relayed]; };
+  const [full, d] = await run(false), [less] = await run(true), [relay, r] = await run(false, relayed); assert.ok(full > less && less > relay, [full, less, relay].join()); assert.equal(d, false); assert.equal(r, true); assert.ok(relay <= 160000);
+});
+test("what a video call leaves in the chat", () => {
+  assert.equal(C.record("x", "end", 60, true).x, "Video call, 1 min"); assert.deepEqual(C.describe(C.record("x", "miss", 0, true), false), { title: "Missed video call", line: "Tap to call back", missed: true });
 });

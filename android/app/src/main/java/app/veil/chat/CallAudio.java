@@ -42,6 +42,19 @@ final class CallAudio {
         settle();
     }
 
+    /** Video plays aloud, unless a headset is connected. Tells whether the speaker is on now. */
+    boolean loud() {
+        boolean headset = false;
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int t = d.getType();
+            if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                    || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == 26 /* Bluetooth LE headset, Android 12 */) headset = true;
+        }
+        final boolean on = !headset;
+        later.post(() -> speaker(on));
+        return on;
+    }
+
     void speaker(boolean loud) {
         speaker = loud;
         if (on) settle();
