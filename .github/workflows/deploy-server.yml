@@ -1,0 +1,50 @@
+# Updates the server (rules, alerts, scheduled messages) after a publish that changes it.
+# Needs setup-auto-deploy.sh to have been run once. Google trusts only this file, on main, in this repository.
+name: Update the server
+
+on:
+  push:
+    branches: [main]
+    paths: ["functions/**", "firestore.rules", "storage.rules", "cors.json", "lifecycle.json", "rules.py", "deploy.sh", ".github/workflows/deploy-server.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # lets this job prove to Google where it comes from
+
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+
+env:
+  PROJECT: veil-2246e
+  PROVIDER: projects/665031021289/locations/global/workloadIdentityPools/github/providers/veil-main
+  ROBOT: veil-deploy@veil-2246e.iam.gserviceaccount.com
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Sign in to Google without a key
+        run: |
+          command -v gcloud >/dev/null || sudo snap install google-cloud-cli --classic
+          CREDS="$RUNNER_TEMP/google.json"
+          (umask 077; gcloud iam workload-identity-pools create-cred-config "$PROVIDER" --service-account="$ROBOT" \
+            --credential-source-url="$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https%3A%2F%2Fiam.googleapis.com%2F${PROVIDER//\//%2F}" \
+            --credential-source-headers="Authorization=Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --credential-source-type=json --credential-source-field-name=value --output-file="$CREDS")
+          gcloud auth login --cred-file="$CREDS" --quiet
+          gcloud config set project "$PROJECT" --quiet
+
+      - name: Update the server
+        run: AUTO=1 bash deploy.sh
+
+      - name: Sign out
+        if: always()
+        run: rm -f "$RUNNER_TEMP/google.json"

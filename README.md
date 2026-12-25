@@ -81,7 +81,12 @@ Alerts look like a Sudoku reminder ("Your daily puzzle is ready"): no names, no 
    ```
    git clone https://github.com/Parvez819/veil && bash veil/deploy.sh
    ```
-   It publishes the database rules, the file rules and the notifier. Run it again whenever `firestore.rules`, `storage.rules`, `cors.json` or `functions/` change.
+   It publishes the database rules, the file rules and the notifier.
+4. Optional, once: let GitHub do step 3 by itself after every publish that changes the server:
+   ```
+   git clone https://github.com/Parvez819/veil && bash veil/setup-auto-deploy.sh
+   ```
+   No key is stored anywhere. Google accepts only this repository's `deploy-server.yml` running on `main`. To switch it off, run `bash veil/setup-auto-deploy.sh off`.
 
 ## Signing key
 
