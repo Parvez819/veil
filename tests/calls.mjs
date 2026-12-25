@@ -197,4 +197,4 @@ await browser.close();
 console.log("\n" + (errors.length ? "PAGE ERRORS:\n" + errors.join("\n") : "no page errors"));
 console.log(`${passed} checks passed, ${fails.length} failed`);
 if (fails.length || errors.length) { if (fails.length) console.log("FAILED:\n - " + fails.join("\n - ")); process.exit(1); }
-console.log("CALLS PASSED");
+console.log("CALLS PASSED"); process.exit(0); // the pretend relay would keep it open
