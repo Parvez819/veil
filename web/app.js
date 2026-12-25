@@ -3095,7 +3095,8 @@ function ringIn(peer, b) {
 function ringNow() {
   const on = S.call?.eng.st === "in", away = callAway();
   native("ringTone", on && !away && ringMode() === "puzzle");
-  if (on && away) native("ring", S.call.id, S.me); else if (S.call) native("ringStop", S.call.id);
+  // No id: only this alert goes away. Leaving the app while it still rings may start it again.
+  if (on && away) native("ring", S.call.id, S.me); else if (S.call) native("ringStop", "");
 }
 async function answerCall() {
   const k = S.call; if (k?.eng.st !== "in") return;

@@ -122,6 +122,10 @@ await run("6. ringing behind Sudoku", async () => {
   await A.evaluate(() => 0); await chat(M, "Aanya"); await M.click("#chat-call"); check("a second caller hears that they're busy", await until(M, () => document.querySelector("#call-line")?.textContent === "On another call", null, 8000)); check("the first call isn't disturbed", await heard(B) > 5); await over(M);
   await B.evaluate(() => window.veilCall("end")); check("the phone's own End button works", await over(A) && await over(B)); await sleep(500); check("missed call from the second caller", (await A.evaluate(() => document.querySelector("#list").textContent)).includes("Missed voice call"));
 });
+await run("6b. leaving the app while it rings", async () => {
+  await chat(A, "Rohan"); await A.click("#chat-call"); await incoming(B); const n = (await natives(B, "ring")).length; check("the alert was only put away, not ended", (await last(B, "ringStop"))[0] === "");
+  await toSudoku(B); await sleep(200); const r = await natives(B, "ring"); check("the phone takes over the ringing", r.length > n && !!r.at(-1)[0] && await covered(B)); await B.evaluate(() => window.veilCall("no")); check("Not now turns it down", await until(A, () => document.querySelector("#call-line")?.textContent === "Declined", null, 4000)); check("and ends the alert for good", (await last(B, "ringStop"))[0] === r.at(-1)[0]); await over(A); await door(B, "731942"); check("nothing left ringing", !(await vis(B, "#call")));
+});
 await run("7. both call at the same moment", async () => {
   await chat(A, "Rohan"); await chat(B, "Aanya"); { const at = Date.now() + 500; for (const p of [A, B]) await p.evaluate(at => { setTimeout(() => document.querySelector("#chat-call").click(), at - Date.now()); }, at); await sleep(700); } check("they end up in one call", await talking(A) && await talking(B)); check("with sound", await heard(A) > 5 && await heard(B) > 5);
   await A.click('#call [data-act="end"]'); await over(A); await over(B); await sleep(600); check("one entry, not two", (await bubbles(A)).at(-1) === (await bubbles(B)).at(-1) && /sec$/.test((await bubbles(A)).at(-1)), (await bubbles(A)).slice(-2).join(" / "));
