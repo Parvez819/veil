@@ -82,6 +82,8 @@ const A = P.aanya, B = P.rohan, M = P.meera;
 const befriend = async (x, y, em, name, xname) => { await x.click("#btn-new"); await x.fill("#add-email", em); await x.click("#add-go"); await x.click('#sheet [data-act="start"]'); await x.waitForSelector("#composer:not([hidden])"); await x.fill("#draft", "hello"); await x.click("#send"); await sleep(300); await back(x); await y.waitForSelector(`#list .row:has-text("${xname}")`, { timeout: 15000 }); };
 await befriend(A, B, "rohan@example.com", "Rohan", "Aanya"); await befriend(M, A, "aanya@example.com", "Aanya", "Meera");
 
+// These are about calls that hide behind Sudoku; tests/phone.mjs has the ones that look like phone calls.
+for (const p of [A, B, M]) { await back(p, 3); await p.click("#btn-settings"); await p.click('#sheet [data-act="calls"]'); await p.click('#page [data-act="set"]'); await p.click('#page [data-id="puzzle"]'); await sleep(200); await back(p, 2); }
 await run("1. only people you've added", async () => {
   await chat(B, "Aanya"); check("no call button for a stranger", !(await vis(B, "#chat-call")));
   await chat(A, "Rohan"); await A.click("#chat-call"); await sleep(1500); check("a stranger's call doesn't ring", !(await vis(B, "#call"))); await A.click('#call [data-act="end"]'); await over(A);

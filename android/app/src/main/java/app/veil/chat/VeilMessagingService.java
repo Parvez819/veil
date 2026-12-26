@@ -28,21 +28,23 @@ public class VeilMessagingService extends FirebaseMessagingService {
         if (MainActivity.foreground && !MainActivity.covered && Notify.isActive(this, to) && !MainActivity.unseen.contains(from)) return;
         if (Notify.isQuiet(this, from, to)) return;       // blocked chat
         if (Notify.isMuted(this, from, to)) return;       // muted or archived chat
+        if (Ringer.isHushed(this, from, to)) return;      // the note a call leaves behind
         Notify.show(this, from, d.get("name"));
     }
 
     /** Someone is calling, or stopped. */
     private void call(Map<String, String> d) {
         String id = d.get("c"), from = d.get("by"), to = d.get("to");
-        if ("stop".equals(d.get("t"))) { Ringer.stop(this, id); return; }
+        if ("stop".equals(d.get("t"))) { Ringer.cancelled(this, id, from, to); return; }
         if (from == null || from.isEmpty()) return;
         // The open messenger shows the call and rings by itself, for hidden chats too.
-        if (MainActivity.foreground && !MainActivity.covered && Notify.isActive(this, to)) return;
+        // One that looks like a phone call covers Sudoku too.
+        if (MainActivity.foreground && Notify.isActive(this, to) && (!MainActivity.covered || "phone".equals(Ringer.modeFor(this, to)))) return;
         if (Notify.isQuiet(this, from, to) || Notify.isMuted(this, from, to)) return;
         try {
             long late = System.currentTimeMillis() - Long.parseLong(d.get("at"));
             if (late > Ringer.RING_MS && late < 24 * 3600 * 1000L) return; // it's over by now
         } catch (NumberFormatException ignored) { }
-        Ringer.start(this, id, to);
+        Ringer.start(this, id, to, from);
     }
 }

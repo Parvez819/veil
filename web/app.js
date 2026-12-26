@@ -171,7 +171,7 @@ const SCREENS = ["boot", "gate", "welcome", "auth", "verify", "create", "unlock"
 function show(name) { SCREENS.forEach(s => { $(s).hidden = s !== name; }); }
 function gate(title, body) { $("gate-title").textContent = title; $("gate-body").textContent = body; show("gate"); }
 let toastT = 0;
-function toast(msg, ms = 2800) { if (S.front) return; const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), ms); }
+function toast(msg, ms = 2800, call = false) { if (S.front && !(call && document.body.classList.contains("overcall"))) return; const t = $("toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), ms); }
 function shake(id) { const el = $(id); if (!el) return; el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake"); }
 
 // ---------------- boot & account ----------------
@@ -436,6 +436,7 @@ async function enter(isNew) {
   render();
   setupPush();
   native("setActive", S.me);
+  D.keepAccount(S.me, PROF);
   syncMore().catch(e => console.warn("profiles", e));
   if (GO !== null && !S.front) failsToast();
   const op = native("takeOpen"); if (op && !S.front) openWhenReady(op);
@@ -505,7 +506,7 @@ async function tryAlert() {
 // Blocked chats never notify. The phone keeps only salted hashes of these ids. Hidden chats alert like any
 // other, with the same Sudoku words. "Unseen" ones are hidden chats that are locked right now: nothing on
 // screen would show a new message, so the phone alerts even while Messages is open.
-let lastUnseen = null, lastQuiet = null, lastNameFlag = null, lastMuted = null, lastRing = null;
+let lastUnseen = null, lastQuiet = null, lastNameFlag = null, lastMuted = null, lastRing = null, lastCallName = null;
 function syncNative() {
   if (!NATIVE || !S.vaultLoaded || !S.contactsLoaded) return;
   const q = JSON.stringify(Object.keys(S.contacts.blocked).sort());
@@ -521,7 +522,11 @@ function syncNative() {
   }
   const nm = S.settings.notifyName !== false;
   if (nm !== lastNameFlag) { lastNameFlag = nm; native("setNotifyName", nm); }
-  if (ringMode() !== lastRing) { lastRing = ringMode(); native("setRing", lastRing, S.me); }
+  // With a passcode asked at every start, the closed app can't take a call by itself.
+  const rm = ringMode() === "phone" && S.settings.lockOnOpen && !PROF ? "puzzle" : ringMode();
+  D.keepLook(PROF, { ring: S.settings.ring, callName: S.settings.callName });
+  if (rm !== lastRing) { lastRing = rm; native("setRing", rm, S.me); }
+  if (shownName() !== lastCallName) { lastCallName = shownName(); native("setCallName", lastCallName, S.me); }
 }
 const pingT = new Map();
 function pingPeer(peer) {
@@ -854,7 +859,7 @@ function applyAppearance() {
   st.bgColor ? root.setProperty("--bg", st.bgColor) : root.removeProperty("--bg");
 }
 const toHex = c => { const m = String(c).match(/\d+/g); return m && m.length >= 3 ? "#" + m.slice(0, 3).map(n => (+n).toString(16).padStart(2, "0")).join("") : "#000000"; };
-function applySecure() { native("setSecure", (!!S.vaultOpen || !!S.drawHid || callSecure) && S.settings.secure !== false); native("setBlankRecents", !S.front); }
+function applySecure() { native("setSecure", (!!S.vaultOpen || !!S.drawHid || callSecure) && S.settings.secure !== false); native("setBlankRecents", !S.front || callOverNow); }
 
 // ---------------- formatting ----------------
 
@@ -1646,6 +1651,7 @@ addEventListener("keydown", e => { if (e.key === "Escape" && !$("sheet").hidden)
 
 // Android back button: close the top-most thing; returns false when there's nothing to close.
 window.veilBack = () => {
+  if (S.front && document.body.classList.contains("overcall")) { if (S.call?.keys != null) { S.call.keys = null; drawCall(); return true; } return false; }
   if (S.front) return SD.back();
   if (!$("call").hidden) { if (S.call && S.call.eng.st !== "in") { S.call.min = true; drawCall(); } return true; }
   if (!$("viewer").hidden) { closeViewer(); return true; }
@@ -3029,9 +3035,18 @@ function askRelay() {
 }
 const findIce = async () => [...ICE, ...(CONFIG.notifyUrl ? await askRelay() : [])];
 const callSeen = new Map(), callDone = new Set(), callNote = new Map(); // note last seen / calls that are over / call my note is about
-let callUi = null, noteQ = Promise.resolve(), postQ = Promise.resolve(), callTs = 0, micWait = null, callTick = 0, ringback = null, camWait = null, callAwake = false, callSecure = false;
-const ringMode = () => (["quiet", "off"].includes(S.settings.ring) ? S.settings.ring : "puzzle");
-const callAway = () => S.front || document.visibilityState !== "visible";
+let callOverNow = false, callUi = null, noteQ = Promise.resolve(), postQ = Promise.resolve(), callTs = 0, micWait = null, callTick = 0, ringback = null, camWait = null, callAwake = false, callSecure = false;
+// How calls look and ring. "phone", the usual one: like any phone call, under one name the person chose, whoever
+// is calling, so it can stay on screen over Sudoku with everything in reach. "puzzle": rings as a puzzle, and
+// Sudoku hides the call. With "quiet" and "off" a call that's going on looks like a phone call too.
+const ringMode = () => (["puzzle", "quiet", "off"].includes(S.settings.ring) ? S.settings.ring : "phone");
+const plain = () => ringMode() !== "puzzle";
+const NO_NAME = "Private number";
+const shownName = () => String(S.settings.callName || "").trim().slice(0, 40) || NO_NAME;
+const callSay = m => toast(m, 2800, true);
+// Whether a call shows over Sudoku. In quiet mode one that's still ringing waits for the code.
+const onTop = k => plain() && (ringMode() === "phone" || (!!k && k.eng.st !== "in"));
+const callAway = () => document.visibilityState !== "visible" || (S.front && !onTop(S.call));
 // Someone in a locked hidden chat rings like anyone else, but without a name.
 const callPrivate = peer => !S.vaultLoaded || (isHid(peer) && S.vaultOpen !== spaceOf(peer));
 const callName = peer => (callPrivate(peer) ? "Private call" : nameOf(peer));
@@ -3053,10 +3068,14 @@ async function takeNote(peer, d) {
   callSeen.set(peer, { c: b.c, ts: d.ts });
   if (S.call?.id === b.c) return S.call.eng.got(b);
   if (b.r !== "a" || b.s !== "ring" || typeof b.c !== "string" || callDone.has(b.c)) return;
+  // Turned down on the phone's own call screen while this app was closed: tell the caller now.
+  if (native("ringGone", b.c) === "gone") { callDone.add(b.c); return postCall(peer, { c: b.c, r: "b", s: "end", w: "no" }); }
+  const mine = answered?.c === b.c; // answered on the phone's own call screen, before the app was ready
+  if (mine && answered.no) { answered = null; callDone.add(b.c); return postCall(peer, { c: b.c, r: "b", s: "end", w: "no" }); }
   if (!CA.isLive(d.ts, was?.c === b.c ? was.ts : 0)) return;
   if (!isContact(peer) || ringMode() === "off" || K.isMuted(S.marks, peer) || (S.marks.arch[peer] && !isHid(peer))) return;
   const k = S.call;
-  if (!k) return ringIn(peer, b);
+  if (!k) return ringIn(peer, b, mine);
   if (k.peer === peer && k.role === "a" && !k.eng.upAt) { // both called at once: one of the two calls goes on
     if (CA.keepsMine(S.me, peer)) return;
     k.eng.leave("swap"); ringIn(peer, b); return answerCall();
@@ -3090,8 +3109,8 @@ function ensureCam() {
   if (native("camState") !== "ask") return Promise.resolve(true);
   startPick(); return new Promise(res => { camWait = res; native("askCam"); });
 }
-window.veilNoCam = () => toast("Camera not allowed. You can allow it in your phone's app settings.");
-window.veilCam = ok => { endPick(); const r = camWait; camWait = null; if (!ok) toast("Camera not allowed. You can still talk."); r?.(ok); };
+window.veilNoCam = () => callSay("Camera not allowed. You can allow it in your phone's app settings.");
+window.veilCam = ok => { endPick(); const r = camWait; camWait = null; if (!ok) callSay("Camera not allowed. You can still talk."); r?.(ok); };
 const lessData = () => S.settings.lessData !== false && (navigator.connection?.type === "cellular" || !!navigator.connection?.saveData);
 navigator.connection?.addEventListener?.("change", () => S.call?.eng.tune());
 // want: this person wants to be seen. The camera itself runs only while the call is on screen: not behind
@@ -3100,24 +3119,24 @@ function camSync() {
   const k = S.call; if (!k) return;
   const on = k.want && !k.min && !callAway() && k.eng.st !== "in"; if (on === k.camOn) return;
   k.camOn = on;
-  k.eng.setCam(on).then(ok => { if (ok || !on || S.call !== k || !k.camOn) return; k.want = k.camOn = false; toast("Couldn't start the camera. You can still talk."); drawCall(); });
+  k.eng.setCam(on).then(ok => { if (ok || !on || S.call !== k || !k.camOn) return; k.want = k.camOn = false; callSay("Couldn't start the camera. You can still talk."); drawCall(); });
 }
 // Video plays aloud, unless a headset is connected or the person chose already.
 function goLoud(k) { if (k.loud) return; k.loud = true; k.spk = native("callLoud") !== false; }
 function camChanged(k) {
   if (S.call !== k) return;
   if (k.eng.st !== "in" && (k.eng.cam || k.eng.theirCam)) goLoud(k);
-  if (k.want && k.eng.relayed && relay.tight) { k.want = false; toast("Video isn't available on this network right now. You can keep talking."); }
+  if (k.want && k.eng.relayed && relay.tight) { k.want = false; callSay("Video isn't available on this network right now. You can keep talking."); }
   drawCall();
 }
 async function toggleCam(k) {
   if (k.want) { k.want = false; return drawCall(); }
-  if (k.eng.relayed && relay.tight) return toast("Video isn't available on this network right now. You can keep talking.");
+  if (k.eng.relayed && relay.tight) return callSay("Video isn't available on this network right now. You can keep talking.");
   if (!(await ensureCam()) || S.call !== k) return;
   k.want = true; drawCall();
 }
 function newCall(peer, id, role, video = false) {
-  const k = { id, peer, role, video, min: false, spk: false, loud: false, want: false, camOn: false, them: null, rang: null };
+  const k = { id, peer, role, video, min: false, spk: false, loud: false, keys: null, want: false, camOn: false, them: null, rang: null };
   k.eng = CA.createCall({
     id, role, video, RTC: RTCPeerConnection, ice: findIce, mic: getMic, cam: getCam, lite: lessData, changed: () => camChanged(k),
     post: b => { postCall(peer, b); if (role === "a" && b.s === "ring" && !k.rang) k.rang = alertCall(peer, "ring", id); },
@@ -3138,20 +3157,43 @@ async function startCall(peer, video = false) {
   const k = newCall(peer, rid(), "a", video); native("callStart", false); if (video) { k.want = true; goLoud(k); }
   drawCall(); k.eng.call();
 }
-function ringIn(peer, b) {
+function ringIn(peer, b, mine = false) {
   const k = newCall(peer, b.c, "b", !!b.v);
   askRelay(); // ready by the time it's answered
-  k.eng.got(b); k.eng.ring(); ringNow(); drawCall();
+  k.eng.got(b); k.eng.ring();
+  if (mine) return answerCall();
+  ringNow(); drawCall();
 }
+// The phone's own call screen was answered while this app was closed, or in the background. It's on screen as
+// a call at once, and connects as soon as the caller's note is here. c: the call, to: the account it's for.
+let answered = null, answerT = 0;
+function answerEnd(no) {
+  if (!answered) return;
+  clearTimeout(answerT); if (no) { answered.no = true; native("ringNo", answered.c); } else answered = null;
+  keepAnswer(null); native("callEnd"); drawCall();
+}
+const keepAnswer = a => { try { a ? sessionStorage.setItem("veil:ans", JSON.stringify(a)) : sessionStorage.removeItem("veil:ans"); } catch {} };
+window.veilAnswer = kept => {
+  let a = kept || null; if (!a) { try { a = JSON.parse(native("takeAnswer") || "null"); } catch {} }
+  if (!a || typeof a.c !== "string" || typeof a.to !== "string" || Math.abs(Date.now() - a.at) > 90000) return;
+  // For another profile on this phone: open that one, still behind Sudoku.
+  const who = D.accounts()[a.to];
+  if (who !== undefined && who !== PROF && (!who || D.doorOf(who)) && !S.call) { keepAnswer(a); D.setLast(who); return location.reload(); }
+  keepAnswer(null);
+  if (S.call) return S.call.id === a.c ? answerCall() : undefined;
+  if (callDone.has(a.c)) return native("callEnd");
+  answered = a; clearTimeout(answerT); answerT = setTimeout(() => answerEnd(false), 25000); drawCall();
+};
 // While the app is in front it rings itself. Behind Sudoku, or in the background, the phone shows the puzzle alert.
 function ringNow() {
   const on = S.call?.eng.st === "in", away = callAway();
-  native("ringTone", on && !away && ringMode() === "puzzle");
+  native("ringTone", on && !away && ["phone", "puzzle"].includes(ringMode()));
   // No id: only this alert goes away. Leaving the app while it still rings may start it again.
-  if (on && away) native("ring", S.call.id, S.me); else if (S.call) native("ringStop", "");
+  if (on && away) native("ring", S.call.id, S.me, S.call.peer); else if (S.call) native("ringStop", "");
 }
 async function answerCall(seen = false) {
   const k = S.call; if (k?.eng.st !== "in") return;
+  if (answered) { answered = null; clearTimeout(answerT); }
   if (!(await ensureMic()) || S.call !== k || k.eng.st !== "in") return;
   const cam = seen && k.video && await ensureCam(); if (S.call !== k || k.eng.st !== "in") return;
   native("ringTone", false); native("ringStop", k.id); native("callStart", false);
@@ -3163,6 +3205,11 @@ function callOver(k, why) {
   if (S.call === k) S.call = null;
   native("ringTone", false); native("ringStop", k.id); native("callEnd"); clearInterval(callTick);
   $("call-audio").srcObject = null; k.them = null;
+  if (k.role === "b" && why === "no") native("ringNo", k.id);
+  if (k.role === "b" && ringMode() === "phone") {
+    native("ringHush", k.peer); // the caller's note about this call comes next, and isn't a new message
+    if (why === "miss" && (S.front || document.visibilityState !== "visible")) native("ringMissed", k.id, S.me);
+  }
   setTimeout(() => { const p = S.pairs.get(k.peer); if (p && callNote.get(k.peer) === k.id) { callNote.delete(k.peer); save(P.doc(S.me, `${p.out}_c`), () => null).catch(() => {}); } }, 20000);
   const secs = k.eng.secs();
   if (why === "mic") toast("Couldn't start the microphone. Try again.");
@@ -3173,34 +3220,51 @@ function callOver(k, why) {
   // Say how it ended for a moment, unless it never got past ringing here.
   const told = why === "swap" || why === "mic" || why === "else" || (k.role === "b" && !secs && why !== "fail");
   k.done = { end: "Call ended", miss: "No answer", no: "Declined", busy: "On another call", fail: secs ? "The connection was lost" : "Couldn't connect" }[why] || "Call ended";
-  if (told || k.min || S.front) { if (callUi === k) callUi = null; } else setTimeout(() => { if (callUi === k) { callUi = null; drawCall(); } }, 1600);
+  if (told || k.min || (S.front && !plain())) { if (callUi === k) callUi = null; } else setTimeout(() => { if (callUi === k) { callUi = null; drawCall(); } }, 1600);
   drawCall();
 }
-window.veilCall = what => { const k = S.call; if (!k) return; if (what === "no" ? k.eng.st === "in" : k.eng.st !== "in") k.eng.end(); };
-addEventListener("pagehide", () => S.call?.eng.end());
+window.veilCall = what => {
+  const k = S.call; if (!k) { if (what !== "mute" && what !== "spk") answerEnd(true); return; }
+  if (what === "mute") return muteCall(k); if (what === "spk") return loudCall(k);
+  if (what === "no" ? k.eng.st === "in" : k.eng.st !== "in") k.eng.end();
+};
+const muteCall = k => { k.eng.mute(!k.eng.muted); drawCall(); };
+const loudCall = k => { k.loud = true; k.spk = !k.spk; native("callSpeaker", k.spk); drawCall(); };
+addEventListener("pagehide", () => { if (S.call && S.call.eng.st !== "in") S.call.eng.end(); }); // still ringing: the phone goes on ringing
 // Sudoku came to the front, or went away.
-function callFront() { if (S.call && !S.front) S.call.min = false; ringNow(); drawCall(); }
+// A phone call covers Sudoku. Typing the code on its keypad is for reading messages, so then it steps aside.
+function callFront() {
+  const k = S.call;
+  if (k && S.front && plain()) { k.min = false; k.keys = null; }
+  if (k && !S.front) { k.min = plain() && k.eng.st !== "in"; k.keys = null; }
+  ringNow(); drawCall();
+}
 
-const callLine = k => (k.done ? k.done : { calling: "Calling", ringing: "Ringing", joining: "Connecting", again: "Reconnecting", in: k.video ? "Video call" : "Voice call" }[k.eng.st] || CA.clock(k.eng.secs()));
+const callLine = k => (k.done ? k.done : { calling: "Calling", ringing: "Ringing", joining: "Connecting", again: "Reconnecting", in: plain() ? (k.video ? "Incoming video call" : "Incoming call") : k.video ? "Video call" : "Voice call" }[k.eng.st] || CA.clock(k.eng.secs()));
 function callClock() {
   const k = callUi; if (!k) return;
   const t = $("call-line"), b = $("cb-time"); if (t) t.textContent = callLine(k); if (b) b.textContent = k.eng.upAt ? CA.clock(k.eng.secs()) : "";
 }
 function drawCall() {
   camSync();
-  const k = callUi, el = $("call-ui"), bar = $("callbar"), full = !!k && !k.min, vid = full && !k.done && k.eng.st !== "in" && (k.eng.cam || k.eng.theirCam);
+  const wait = !callUi && !!answered && !answered.no, look = plain(), over = S.front && (wait || (!!callUi && onTop(callUi)));
+  document.body.classList.toggle("overcall", over); $("call").classList.toggle("plain", look);
+  if (over !== callOverNow) { callOverNow = over; applySecure(); }
+  if (wait) { $("call").hidden = false; $("call-ui").innerHTML = phoneCall(null); $("call-ui")._h = ""; native("callShown"); return; }
+  const k = callUi, el = $("call-ui"), bar = $("callbar"), full = !!k && !k.min, vid = full && !k.done && k.eng.st !== "in" && k.keys === null && (k.eng.cam || k.eng.theirCam);
   $("call").hidden = !full; bar.hidden = !k || full || !!k.done; document.body.classList.toggle("oncall", !bar.hidden); document.body.classList.toggle("incall", full);
   $("call").classList.toggle("vid", vid);
   picture($("cv-them"), vid && k.eng.theirCam && k.them); picture($("cv-me"), vid && k.eng.cam && k.eng.preview); $("cv-me").classList.toggle("flip", k?.eng.face === "user");
-  if (S.front) callAwake = false; else if (vid !== callAwake) { callAwake = vid; native("keepScreenOn", vid); }
-  const sec = full && isHid(k.peer); if (sec !== callSecure) { callSecure = sec; applySecure(); }
+  if (S.front && !over) callAwake = false; else if (vid !== callAwake) { callAwake = vid; native("keepScreenOn", vid); }
+  const sec = full && isHid(k.peer) && (!look || vid); if (sec !== callSecure) { callSecure = sec; applySecure(); }
   if (!k) { el.innerHTML = ""; el._h = ""; return; }
+  if (k.eng.st !== "in" && !k.done) native("callState", k.eng.muted, k.spk, k.eng.upAt || 0);
   const priv = callPrivate(k.peer), name = esc(callName(k.peer)), incoming = k.eng.st === "in";
   if (!bar.hidden) { bar.innerHTML = `${ico("phone")}<span><b>${name}</b><small>${k.eng.upAt ? "Tap to go back to the call" : callLine(k)}</small></span><time id="cb-time">${k.eng.upAt ? CA.clock(k.eng.secs()) : ""}</time>`; return; }
   const cell = (act, icon, t, on, cls = "") => `<button type="button" class="${cls}" data-act="${act}" ${on === null ? "" : `aria-pressed="${on}"`}>${ico(icon)}${t}</button>`;
   const face = priv ? `<span class="cface">${ico("lock")}</span>` : `<img class="cface" src="${esc(avOf(k.peer))}" alt="">`;
   const b = (act, icon, t, on, cls = "") => `<button type="button" class="${cls}" data-act="${act}" aria-label="${t}" ${on === null ? "" : `aria-pressed="${on}"`}>${ico(icon)}</button>`;
-  const html = vid ? `<div class="vtop"><button class="ibtn" type="button" data-act="min" aria-label="Back to messages, the call goes on">${ico("dn")}</button><span><b>${name}</b><small id="call-line" role="status"></small></span></div>
+  const html = look ? phoneCall(k, vid) : vid ? `<div class="vtop"><button class="ibtn" type="button" data-act="min" aria-label="Back to messages, the call goes on">${ico("dn")}</button><span><b>${name}</b><small id="call-line" role="status"></small></span></div>
     <div class="cwho">${k.eng.theirCam ? "" : face}</div>
     <div class="vbtns">${k.eng.cam ? b("flip", "flip", "Switch camera", null) : b("spk", "spk", "Speaker", k.spk)}${b("cam", "video", k.want ? "Turn your video off" : "Turn your video on", k.want)}${b("mute", "micoff", "Mute", k.eng.muted)}${b("sudoku", "grid", "Show Sudoku", null)}${b("end", "hang", "End call", null, "no")}</div>`
   : `<div class="ctop">${incoming || k.done ? "" : `<button class="ibtn" type="button" data-act="min" aria-label="Back to messages, the call goes on">${ico("dn")}</button>`}<span>${ico("lock")}Encrypted</span></div>
@@ -3208,17 +3272,46 @@ function drawCall() {
     ${k.done ? `<div class="cgap"></div>` : incoming ? `<div class="cin"><button type="button" class="no" data-act="end">${ico("hang")}Decline</button><button type="button" class="yes" data-act="answer">${ico(k.video ? "video" : "phone")}Answer</button>${k.video ? `<button type="button" class="say" data-act="voice">${ico("phone")}Answer without video</button>` : ""}${priv ? "" : `<button type="button" class="say" data-act="say">${ico("chat")}Decline with a message</button>`}</div>`
     : `<div class="ccells">${cell("mute", "micoff", "Mute", k.eng.muted)}${cell("spk", "spk", "Speaker", k.spk)}${cell("cam", "video", "Video", k.want)}${cell("msg", "chat", "Message", null)}${cell("sudoku", "grid", "Sudoku", null)}${cell("end", "hang", "End", null, "no")}</div>`}`;
   if (el._h !== html) { el.innerHTML = html; el._h = html; }
-  callClock();
+  callClock(); if (look && full) native("callShown");
+}
+// The screen of an ordinary phone call. k is null while the app is still getting ready to answer.
+const KEYS = { 2: "ABC", 3: "DEF", 4: "GHI", 5: "JKL", 6: "MNO", 7: "PQRS", 8: "TUV", 9: "WXYZ", 0: "+" };
+function phoneCall(k, vid = false) {
+  const name = esc(shownName()), face = `<span class="pface" aria-hidden="true">${esc([...shownName()][0].toUpperCase())}</span>`;
+  const rb = (act, icon, t, on = null, cls = "") => `<div class="prb"><button type="button" class="${cls}" data-act="${act}" aria-label="${t}" ${on === null ? "" : `aria-pressed="${on}"`}>${ico(icon)}</button><span aria-hidden="true">${t}</span></div>`;
+  const vb = (act, icon, t, on = null, cls = "") => `<button type="button" class="${cls}" data-act="${act}" aria-label="${t}" ${on === null ? "" : `aria-pressed="${on}"`}>${ico(icon)}</button>`;
+  const end = `<div class="pend">${vb("end", "hang", "End call", null, "no")}${k?.keys != null ? `<button type="button" class="phide" data-act="keys">Hide</button>` : ""}</div>`;
+  const line = `<p id="call-line" role="status">${k ? "" : "Connecting"}</p>`, who = `<div class="pwho">${face}<h1>${name}</h1>${line}</div>`;
+  if (!k) return `${who}<div class="pgap"></div>${end}`;
+  const st = k.eng.st, home = !S.front; // opened from Messages: there's a way back to them, and no code to type
+  const back = home && st !== "in" && !k.done ? `<button class="ibtn pback" type="button" data-act="min" aria-label="Back to messages, the call goes on">${ico("dn")}</button>` : "";
+  if (k.done) return `${who}<div class="pgap"></div>`;
+  if (st === "in") return `${who}<div class="pgap"></div><div class="ppills">${k.video ? `<button type="button" data-act="voice">${ico("phone")}Answer without video</button>` : ""}${home && !callPrivate(k.peer) ? `<button type="button" data-act="say">${ico("chat")}Reply with a text</button>` : ""}</div>
+    <div class="pans">${rb("end", "hang", "Decline", null, "no")}${rb("answer", k.video ? "video" : "phone", "Answer", null, "yes")}</div>`;
+  if (k.keys !== null) return `<div class="pwho low"><h1>${name}</h1>${line}</div><div class="pnum"><output aria-label="Typed so far">${esc(k.keys)}</output>${k.keys ? `<button class="ibtn" type="button" data-act="key" data-k="del" aria-label="Delete">${ico("back")}</button>` : ""}</div>
+    <div class="pkeys">${[..."123456789*0#"].map(d => `<button type="button" data-act="key" data-k="${d}">${d}${KEYS[d] ? `<small aria-hidden="true">${KEYS[d]}</small>` : ""}</button>`).join("")}</div><div class="pgap"></div>${end}`;
+  const pad = home ? ["msg", "chat", "Message"] : ["keys", "keys", "Keypad"];
+  if (vid) return `<div class="pvtop">${back}<span><h1>${name}</h1>${line}</span></div><div class="pvmid">${k.eng.theirCam ? "" : face}</div>
+    <div class="pvb">${k.eng.cam ? vb("flip", "flip", "Switch camera") : vb("spk", "spk", "Speaker", k.spk)}${vb("cam", "video", k.want ? "Turn your video off" : "Turn your video on", k.want)}${vb("mute", "micoff", "Mute", k.eng.muted)}${vb(...pad)}${vb("end", "hang", "End call", null, "no")}</div>`;
+  return `${back}${who}<div class="pgap"></div><div class="prow">${rb(...pad)}${rb("mute", "micoff", "Mute", k.eng.muted)}${rb("spk", "spk", "Speaker", k.spk)}${rb("cam", "video", "Video", k.want)}</div>${end}`;
+}
+// Six digits on the call's keypad are tried as the secret code. Wrong ones do nothing: it's only dialling.
+async function callKey(k, d) {
+  k.keys = d === "del" ? k.keys.slice(0, -1) : (k.keys + d).slice(0, 24); drawCall();
+  if (d === "del" || !S.front || !/^\d{6}$/.test(k.keys)) return;
+  const r = await D.check(k.keys); if (!r.startsWith("open") || !S.front) return;
+  const id = r.slice(5); return id === PROF ? frontOff() : switchTo(id);
 }
 function picture(v, s) { s = s || null; v.hidden = !s; if (v.srcObject !== s) { v.srcObject = s; if (s) v.play().catch(() => {}); } }
 function callChat(k) { k.min = true; drawCall(); if (!callPrivate(k.peer)) { closePage(); if (!$("sheet").hidden) closeSheet(); openChat(k.peer); } }
 $("call").addEventListener("click", e => {
-  const b = e.target.closest("[data-act]"), k = S.call; if (!b || !k) return;
+  const b = e.target.closest("[data-act]"), k = S.call; if (b && !k && b.dataset.act === "end") return answerEnd(true);
+  if (!b || !k) return;
   ({
     min: () => { k.min = true; drawCall(); }, end: () => k.eng.end(), answer: () => answerCall(true), voice: () => answerCall(false), cam: () => toggleCam(k),
-    flip: async () => { if (!(await k.eng.flip()) && S.call === k) toast("Couldn't switch the camera."); },
+    flip: async () => { if (!(await k.eng.flip()) && S.call === k) callSay("Couldn't switch the camera."); },
     say: () => { k.eng.end(); if (!callPrivate(k.peer)) { closePage(); openChat(k.peer); setTimeout(() => $("draft").focus(), 60); } },
-    mute: () => { k.eng.mute(!k.eng.muted); drawCall(); }, spk: () => { k.loud = true; k.spk = !k.spk; native("callSpeaker", k.spk); drawCall(); },
+    mute: () => muteCall(k), spk: () => loudCall(k), keys: () => { k.keys = k.keys === null ? "" : null; drawCall(); }, key: () => callKey(k, b.dataset.k),
     msg: () => callChat(k), sudoku: () => { k.min = true; if (coverOn()) frontOn(); drawCall(); },
   })[b.dataset.act]?.();
 });
@@ -3250,14 +3343,17 @@ function callsPage(missed = false) {
   });
 }
 function callSettings() {
-  const now = ringMode(), opt = (id, t, s) => `<button class="set-row wi" type="button" role="radio" aria-checked="${now === id}" data-act="ring" data-id="${id}"><span><b>${t}</b><small>${s}</small></span><i class="rad"></i></button>`;
+  const now = ringMode(), lock = native("lockScreenCalls") === "ask", opt = (id, t, s) => `<button class="set-row wi" type="button" role="radio" aria-checked="${now === id}" data-act="ring" data-id="${id}"><span><b>${t}</b><small>${s}</small></span><i class="rad"></i></button>`;
   openPage(`<div class="ptop">${pageBack}<h1>Call settings</h1></div><h2 class="wih">When someone calls</h2>
-    <div class="set-group" role="radiogroup" aria-label="When someone calls">${opt("puzzle", "Ring as a puzzle", "Rings and vibrates. Never says it's a call")}${opt("quiet", "Quiet reminder", "One short alert, like a message")}${opt("off", "Don't alert me", "You'll see missed calls in Messages")}</div>
+    <div class="set-group" role="radiogroup" aria-label="When someone calls">${opt("phone", "Regular phone call", "Rings and looks like a normal call")}${now === "phone" ? `<div class="cname"><label for="call-name">Name to show</label><small>Every call shows this name, whoever is calling</small><input id="call-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="${NO_NAME}" value="${esc(S.settings.callName || "")}"></div>` : ""}${opt("puzzle", "Puzzle", "Says a timed puzzle is starting")}${opt("quiet", "Quiet reminder", "One short alert, like a message")}${opt("off", "Don't alert me", "You'll see missed calls in Messages")}</div>${now === "phone" && lock ? `<div class="set-group"><button class="set-row wi" type="button" data-act="lock"><span><b>Show calls on the lock screen</b><small>Your phone has this turned off for this app</small></span><svg class="i chev"><use href="#i-chev"/></svg></button></div>` : ""}
     <h2 class="wih">Data</h2><div class="set-group"><button class="set-row wi" type="button" data-act="less" role="switch" aria-checked="${S.settings.lessData !== false}"><span><b>Use less data</b><small>Lower video quality on mobile data</small></span><i class="tog ${S.settings.lessData !== false ? "on" : ""}"></i></button></div>`, {
     less: () => { S.settings.lessData = S.settings.lessData === false; saveSettings(); S.call?.eng.tune(); callSettings(); },
-    ring: b => { S.settings.ring = b.dataset.id; saveSettings(); syncNative(); callSettings(); },
+    ring: b => { keepName(); S.settings.ring = b.dataset.id; saveSettings(); syncNative(); callSettings(); },
+    lock: () => native("askLockScreenCalls"),
   });
-  pageUp = () => callsPage();
+  const inp = $("call-name"), keepName = () => { const v = inp?.value.trim() ?? null; if (v === null || v === (S.settings.callName || "")) return; S.settings.callName = v; saveSettings(); syncNative(); };
+  let wait = 0; if (inp) { inp.onchange = keepName; inp.oninput = () => { clearTimeout(wait); wait = setTimeout(keepName, 600); }; }
+  pageUp = () => { keepName(); callsPage(); };
 }
 
 // ---------------- ways in: hold the logo, or swipe a shape ----------------
@@ -3517,5 +3613,8 @@ async function invitePage() {
 }
 
 // ---------------- go ----------------
+// How calls look is needed before the settings have arrived, when a call opened the app.
+S.settings = { ...D.look(PROF), ...S.settings };
+{ let kept = null; try { kept = JSON.parse(sessionStorage.getItem("veil:ans") || "null"); } catch {} if (coverOn()) window.veilAnswer(kept); }
 try { boot(); } catch (e) { console.error(e); gate("Something went wrong", "Veil hit an unexpected error while starting. Close it and open it again."); }
 }

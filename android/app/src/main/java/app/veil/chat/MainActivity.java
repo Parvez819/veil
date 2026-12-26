@@ -16,6 +16,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.content.ContentValues;
 import android.util.Base64;
@@ -90,6 +92,11 @@ public class MainActivity extends Activity {
     private boolean pendingCamera, pendingVideo;
     private volatile boolean smallerVideos = true;
     private CallAudio callAudio;
+    // A call answered on RingActivity or the banner, until the page takes it over.
+    private volatile JSONObject answer;
+    private boolean waiting;
+    private View cover;
+    private final android.os.Handler later = new android.os.Handler(android.os.Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle state) {
@@ -199,6 +206,7 @@ public class MainActivity extends Activity {
         Notify.ensureChannel(this);
         fetchPushToken();
         takeOpenExtra(getIntent());
+        if (state == null) takeAnswerExtra(getIntent());
     }
 
     // ---- push notifications ----
@@ -233,9 +241,64 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    static Intent answerIntent(Context c, String id, String to) {
+        return new Intent(c, MainActivity.class).putExtra("answer", id).putExtra("to", to).putExtra("at", System.currentTimeMillis())
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    }
+
+    /** Shows the call at once; the page connects it as soon as it's ready. */
+    private void takeAnswerExtra(Intent i) {
+        String id = i == null ? null : i.getStringExtra("answer");
+        if (id == null || !id.matches("[A-Za-z0-9_-]{6,64}")) return;
+        String to = i.getStringExtra("to");
+        i.removeExtra("answer");
+        if (Math.abs(System.currentTimeMillis() - i.getLongExtra("at", 0)) > 90000) return; // opened again from recent apps
+        try { answer = new JSONObject().put("c", id).put("to", to).put("at", System.currentTimeMillis()); } catch (Exception e) { return; }
+        uncover();
+        waiting = true;
+        cover = CallFace.connecting(this, Ringer.nameFor(this, to), () -> { answer = null; Ringer.markGone(this, id); tellCall("end"); giveUp.run(); });
+        addContentView(cover, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        cover.requestApplyInsets();
+        later.removeCallbacks(giveUp);
+        later.postDelayed(giveUp, 30000);
+        overLock();
+    }
+
+    private final Runnable giveUp = () -> { waiting = false; uncover(); overLock(); };
+
+    private void uncover() {
+        if (cover != null && cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
+        cover = null;
+    }
+
+    private boolean overNow;
+
+    /** A phone-like call stays usable over the lock screen. Nothing else of the app ever does. */
+    @SuppressWarnings("deprecation")
+    private void overLock() {
+        boolean want = waiting || (callAudio.active() && covered && Ringer.looksLikePhone(this));
+        if (want == overNow) return;
+        overNow = want;
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(want);
+            setTurnScreenOn(want);
+        } else {
+            int f = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+            if (want) getWindow().addFlags(f); else getWindow().clearFlags(f);
+        }
+        if (want || !RingActivity.locked(this)) return;
+        // Opened messages from the call's keypad: Android asks for the phone's own lock first. Otherwise, away.
+        if (!covered && Build.VERSION.SDK_INT >= 26) ((android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE)).requestDismissKeyguard(this, null);
+        else moveTaskToBack(true);
+    }
+
     private void endCall() {
         callAudio.end();
+        waiting = false;
+        later.removeCallbacks(giveUp);
         CallService.stop(this);
+        // The page says "Call ended" for a moment. A new call may have started by then.
+        later.postDelayed(this::overLock, 1700);
         setVolumeControlStream(android.media.AudioManager.USE_DEFAULT_STREAM_TYPE);
     }
 
@@ -316,6 +379,7 @@ public class MainActivity extends Activity {
         tellLeft();
         setIntent(intent);
         takeOpenExtra(intent);
+        takeAnswerExtra(intent);
         if (pendingOpen != null) {
             String f = pendingOpen;
             web.evaluateJavascript("(window.veilOpenChat && window.veilOpenChat('" + f + "')) ? 1 : 0", v -> { if ("1".equals(v)) pendingOpen = null; });
@@ -510,8 +574,8 @@ public class MainActivity extends Activity {
 
         /** Rings for a call while the messenger isn't on screen. */
         @JavascriptInterface
-        public boolean ring(String id, String me) {
-            Ringer.start(MainActivity.this, id, me);
+        public boolean ring(String id, String me, String from) {
+            Ringer.start(MainActivity.this, id, me, from);
             return true;
         }
 
@@ -527,6 +591,75 @@ public class MainActivity extends Activity {
             return true;
         }
 
+        /** This phone was ringing and nobody answered. */
+        @JavascriptInterface
+        public boolean ringMissed(String id, String me) {
+            Ringer.missed(MainActivity.this, id, me);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean ringHush(String from) {
+            Ringer.hush(from);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean ringNo(String id) {
+            Ringer.markGone(MainActivity.this, id);
+            return true;
+        }
+
+        /** "gone" for a call that was already turned down on this phone. */
+        @JavascriptInterface
+        public String ringGone(String id) {
+            return Ringer.gone(MainActivity.this, id) ? "gone" : "";
+        }
+
+        @JavascriptInterface
+        public boolean setCallName(String name, String me) {
+            Ringer.setName(MainActivity.this, name, me);
+            return true;
+        }
+
+        /** The call that was answered before the page was ready, once. */
+        @JavascriptInterface
+        public String takeAnswer() {
+            JSONObject a = answer;
+            answer = null;
+            return a == null ? "" : a.toString();
+        }
+
+        /** The page is showing the call now. */
+        @JavascriptInterface
+        public boolean callShown() {
+            runOnUiThread(() -> uncover());
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean callState(boolean muted, boolean speaker, double since) {
+            CallService.state(MainActivity.this, muted, speaker, (long) since);
+            return true;
+        }
+
+        /** Android 14 has a switch for this. */
+        @JavascriptInterface
+        public String lockScreenCalls() {
+            if (Build.VERSION.SDK_INT < 34) return "on";
+            return getSystemService(android.app.NotificationManager.class).canUseFullScreenIntent() ? "on" : "ask";
+        }
+
+        @JavascriptInterface
+        public boolean askLockScreenCalls() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.fromParts("package", getPackageName(), null)));
+                } catch (Exception ignored) { }
+            });
+            return true;
+        }
+
         @JavascriptInterface
         public boolean setRing(String mode, String me) {
             Ringer.setMode(MainActivity.this, mode, me);
@@ -538,7 +671,10 @@ public class MainActivity extends Activity {
         public boolean callStart(final boolean speaker) {
             runOnUiThread(() -> {
                 callAudio.start(speaker);
+                waiting = false;
+                later.removeCallbacks(giveUp);
                 CallService.start(MainActivity.this);
+                overLock();
                 setVolumeControlStream(android.media.AudioManager.STREAM_VOICE_CALL);
             });
             return true;
@@ -784,6 +920,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean setCovered(boolean on) {
             covered = on;
+            runOnUiThread(MainActivity.this::overLock);
             return true;
         }
 
@@ -849,6 +986,7 @@ public class MainActivity extends Activity {
         current = new WeakReference<>(this);
         Notify.clearAll(this);
         web.evaluateJavascript("window.veilResume && window.veilResume()", null);
+        if (answer != null) web.evaluateJavascript("window.veilAnswer && window.veilAnswer()", null);
     }
 
     @Override
@@ -860,8 +998,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         try { unregisterReceiver(homeKey); } catch (Exception ignored) { }
+        later.removeCallbacksAndMessages(null);
         Ringer.tone(this, false);
         endCall();
+        later.removeCallbacksAndMessages(null);
         if (web != null) web.destroy();
         super.onDestroy();
     }

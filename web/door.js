@@ -33,7 +33,7 @@ const extra = () => load("doors", {}) || {};
 export const doorIds = () => Object.keys(extra());
 export const doorOf = id => (id ? extra()[id] : load("door", null)) || null;
 export function putDoor(id, entry) { save("doors", { ...extra(), [id]: { salt: entry.salt, hash: entry.hash } }); }
-export function dropDoor(id) { const d = extra(); delete d[id]; save("doors", d); dropSwipe(id); }
+export function dropDoor(id) { const d = extra(); delete d[id]; save("doors", d); dropSwipe(id); drop("look:" + slot(id)); save("door:who", Object.fromEntries(Object.entries(accounts()).filter(x => x[1] !== id))); }
 const opens = async (code, e) => !!e?.hash && same(await derive(code, unb64(e.salt)), unb64(e.hash));
 
 // Which profile a code opens: "" for the main one, an id for another, null for none.
@@ -62,6 +62,12 @@ export function takeGo(now = Date.now()) {
 }
 export const lastProfile = () => load("door:last", "") || "";
 export const setLast = id => save("door:last", id);
+// Which account belongs to which profile, so a call answered on the phone's own call screen opens the right one.
+export const accounts = () => load("door:who", {}) || {};
+export function keepAccount(uid, id) { const w = accounts(); if (w[uid] !== id) save("door:who", { ...w, [uid]: id }); }
+// How calls look, kept here because a call can come before the settings have loaded.
+export const look = id => load("look:" + slot(id), {}) || {};
+export function keepLook(id, v) { if (JSON.stringify(look(id)) !== JSON.stringify(v)) save("look:" + slot(id), v); }
 // Deleted profiles, so an old copy on the server never brings one back.
 export const isGone = id => (load("door:gone", []) || []).includes(id);
 export const markGone = id => save("door:gone", [...(load("door:gone", []) || []), id]);
