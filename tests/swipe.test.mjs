@@ -125,8 +125,8 @@ test("hidden chats: swipes are sealed, and what's stored looks the same with or 
   await assert.rejects(async () => V.openSwipes(await mk(), one), "another account can't open them");
 });
 
-test("one straight swipe to the left, and nothing else, goes back to Sudoku", () => {
-  const go = (...p) => p; assert.ok(W.isLeft(go([300, 400], [200, 404], [120, 398]), 180)); assert.ok(W.isLeft(go([300, 400], [180, 440]), 200), "a hand that isn't level"); assert.ok(W.isLeft(go([330, 400], [60, 380]), 600));
-  for (const [why, p, ms] of [["to the right", go([120, 400], [300, 400]), 150], ["short", go([300, 400], [250, 400]), 100], ["scrolling", go([300, 700], [260, 300]), 200], ["diagonal", go([300, 300], [150, 420]), 200], ["slow", go([300, 400], [120, 400]), 1200], ["there and back", go([300, 400], [100, 400], [190, 400]), 300], ["a tap", go([300, 400]), 40]]) assert.equal(W.isLeft(p, ms), false, why);
-  for (const s of ["321456987", "7415963", "3214789"]) assert.equal(W.isLeft(draw(s), 700), false, "a shape for hidden chats: " + s);
+test("one straight swipe down, and nothing else, goes back to Sudoku", () => {
+  const go = (...p) => p; assert.ok(W.isDown(go([200, 60], [204, 160], [198, 300]), 180)); assert.ok(W.isDown(go([200, 60], [250, 200]), 200), "a hand that isn't quite straight");
+  for (const [why, p, ms] of [["up", go([200, 400], [200, 100]), 150], ["short", go([200, 60], [200, 120]), 100], ["sideways", go([40, 300], [300, 330]), 200], ["diagonal", go([100, 100], [250, 260]), 200], ["slow", go([200, 60], [200, 300]), 1200], ["there and back", go([200, 60], [200, 300], [200, 190]), 300], ["a tap", go([200, 60]), 40]]) assert.equal(W.isDown(p, ms), false, why);
+  for (const s of ["321456987", "3214789", "1235789"]) assert.equal(W.isDown(draw(s), 650), false, "a shape for hidden chats: " + s);
 });

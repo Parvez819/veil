@@ -1,4 +1,4 @@
-// One swipe to the left from Messages to Sudoku, and the one-time question about the name for calls. Run: tests/run.sh hide
+// One swipe down from Messages to Sudoku, and the one-time question about the name for calls. Run: tests/run.sh hide
 import { createRequire } from "node:module";
 import fs from "node:fs";
 const require = createRequire(import.meta.url);
@@ -90,25 +90,28 @@ async function drag(p, pts, { hold = 0, steps = 6 } = {}) {
   await p.bringToFront(); if (!cdp.has(p)) cdp.set(p, await ctx.newCDPSession(p)); const s = cdp.get(p), T = (type, q) => s.send("Input.dispatchTouchEvent", { type, touchPoints: q ? [{ x: q[0], y: q[1] }] : [] });
   await T("touchStart", pts[0]); for (let i = 1; i < pts.length; i++) for (let j = 1; j <= steps; j++) { await T("touchMove", [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * j / steps, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * j / steps]); await sleep(8 + hold / steps); } await T("touchEnd"); await sleep(350);
 }
-const left = (p, y = 420, o) => drag(p, [[330, y], [120, y + 8]], o);
+const down = (p, y = 420, o) => drag(p, [[200, y], [206, y + 210]], o), bar = p => down(p, 36);
 const shot = (p, n) => p.screenshot({ path: `${SHOTS}/hide-${n}.png` });
 
 await run("1. from the chat list", async () => {
-  await back(A, 3); await left(A); check("one swipe left shows Sudoku", await covered(A)); check("it's the ordinary way back, not a crash", (await crashes(A)) === 0); await door(A, "482916"); check("the code opens messages again", !(await covered(A)));
-  await drag(A, [[120, 420], [330, 420]]); check("to the right does nothing", !(await covered(A))); await drag(A, [[300, 700], [270, 300]]); check("nor does scrolling", !(await covered(A))); await left(A, 420, { hold: 1500 }); check("nor a slow drag", !(await covered(A))); await drag(A, [[330, 420], [120, 420], [250, 420]]); check("nor changing your mind", !(await covered(A)));
-  await left(A, 150); check("starting on a chat works, and doesn't open it", await covered(A)); await door(A, "482916"); check("the list is still there", !(await vis(A, "#composer")));
+  await back(A, 3); await bar(A); check("one swipe down from the top bar shows Sudoku", await covered(A)); check("it's the ordinary way back, not a crash", (await crashes(A)) === 0); await door(A, "482916"); check("the code opens messages again", !(await covered(A)));
+  await drag(A, [[200, 600], [200, 300]]); check("up does nothing", !(await covered(A))); await drag(A, [[60, 420], [330, 430]]); check("nor does sideways", !(await covered(A))); await down(A, 420, { hold: 1500 }); check("nor a slow drag", !(await covered(A))); await drag(A, [[200, 200], [200, 420], [200, 280]]); check("nor changing your mind", !(await covered(A)));
+  await down(A, 150); check("a short list: starting on a chat works, and doesn't open it", await covered(A)); await door(A, "482916"); check("the list is still there", !(await vis(A, "#composer")));
 });
 await run("2. inside a chat", async () => {
-  await chat(A, "Rohan"); await A.fill("#draft", "half a thought"); const b = await A.locator("#msgs .b").last().boundingBox(), y = b.y + b.height / 2;
-  await drag(A, [[b.x + 12, y], [b.x + 150, y]]); check("a message to the right still replies", await vis(A, "#replybar") && !(await covered(A))); await A.click("#reply-x"); await drag(A, [[b.x + b.width - 6, y], [40, y]]); check("to the left, also from a message: Sudoku", await covered(A)); check("nothing of the chat shows", !(await vis(A, "#msgs"))); await door(A, "482916"); await chat(A, "Rohan"); check("what was typed isn't lost", (await A.inputValue("#draft")) === "half a thought");
-  const c = await A.locator("#draft").boundingBox(); await drag(A, [[c.x + c.width - 10, c.y + 20], [c.x + 5, c.y + 20]]); check("moving over the text you're typing doesn't", !(await covered(A))); await A.fill("#draft", ""); await back(A);
+  await chat(A, "Rohan"); await A.fill("#draft", "half a thought"); await bar(A); check("from the bar with the name", await covered(A)); check("nothing of the chat shows", !(await vis(A, "#msgs"))); await door(A, "482916"); await chat(A, "Rohan"); check("what was typed isn't lost", (await A.inputValue("#draft")) === "half a thought");
+  for (let i = 0; i < 26; i++) { await A.fill("#draft", `line ${i}`); await A.click("#send"); } await sleep(500); const top = () => A.evaluate(() => document.querySelector("#msgs").scrollTop), was = await top(); await down(A, 300); check("a long chat scrolls to older messages instead", !(await covered(A)) && (await top()) < was, `${was} ${await top()}`);
+  await A.evaluate(() => { document.querySelector("#msgs").scrollTop = 0; }); await sleep(1300); await down(A, 300); check("also at its very beginning, where people keep pulling", !(await covered(A)));
+  const b = await A.locator("#msgs .b").first().boundingBox(); await drag(A, [[b.x + 12, b.y + 10], [b.x + 150, b.y + 10]]); check("a message to the right still replies", await vis(A, "#replybar") && !(await covered(A))); await A.click("#reply-x"); await bar(A); check("the bar works here too", await covered(A)); await door(A, "482916");
 });
-await run("3. pages and sheets", async () => {
-  await A.click("#btn-settings"); await left(A, 600); check("from settings", await covered(A)); await door(A, "482916"); check("settings are closed", !(await vis(A, "#sheet"))); await A.click("#btn-settings"); await A.click('#sheet [data-act="ways"]'); check("Ways in tells about it", (await A.textContent("#page")).includes("Swipe left")); await shot(A, "ways"); await left(A, 700); check("from a page", await covered(A)); await door(A, "482916"); check("the page is closed", !(await vis(A, "#page")));
+await run("3. pages, sheets and photos", async () => {
+  await A.click("#btn-settings"); await A.waitForTimeout(400); const h = await A.evaluate(() => { const s = document.querySelector("#sheet"); return [s.scrollHeight, s.clientHeight, s.getBoundingClientRect().top]; }); await down(A, Math.round(h[2]) + 40); check("from settings, at the top", await covered(A), h.join()); await door(A, "482916"); check("settings are closed", !(await vis(A, "#sheet")));
+  await A.click("#btn-settings"); await A.waitForTimeout(400); await A.evaluate(() => { document.querySelector("#sheet").scrollTop = 200; }); await sleep(1200); await down(A, 400); check("scrolled down, it scrolls back first", !(await covered(A))); await back(A);
+  await A.click("#btn-settings"); await A.click('#sheet [data-act="ways"]'); check("Ways in tells about it", (await A.textContent("#page")).includes("Swipe down")); await shot(A, "ways"); await bar(A); check("from a page", await covered(A)); await door(A, "482916"); check("the page is closed", !(await vis(A, "#page")));
 });
 await run("4. calls are left alone", async () => {
-  await chat(B, "Aanya"); await B.click("#req-add"); await sleep(300); await back(B); await chat(A, "Rohan"); await A.click("#chat-call"); await incoming(B); await left(B); check("ringing: nothing happens", await incoming(B) && !(await covered(B))); await B.click('#call [data-act="answer"]'); await talking(A); await left(A); await left(B); check("talking: nothing happens", await vis(A, "#call") && await vis(B, "#call") && !(await covered(A)) && await heard(A) > 5);
-  await A.click('#call [data-act="msg"]'); await left(A); check("reading messages during a call: the call covers Sudoku", await covered(A) && await vis(A, "#call") && await heard(B) > 5); await left(A); check("and there a swipe does nothing", await vis(A, "#call")); await A.click('#call [data-act="end"]'); await over(A); await over(B); await door(A, "482916");
+  await chat(B, "Aanya"); await B.click("#req-add"); await sleep(300); await back(B); await chat(A, "Rohan"); await A.click("#chat-call"); await incoming(B); await bar(B); await down(B, 300); check("ringing: nothing happens", await incoming(B) && !(await covered(B))); await B.click('#call [data-act="answer"]'); await talking(A); await bar(A); await bar(B); await down(B, 300); check("talking: nothing happens", await vis(A, "#call") && await vis(B, "#call") && !(await covered(A)) && await heard(A) > 5);
+  await A.click('#call [data-act="msg"]'); await bar(A); check("reading messages during a call: the call covers Sudoku", await covered(A) && await vis(A, "#call") && await heard(B) > 5); await bar(A); check("and there a swipe does nothing", await vis(A, "#call")); await A.click('#call [data-act="end"]'); await over(A); await over(B); await door(A, "482916");
 });
 await run("5. the name for calls is asked for once", async () => {
   await M.evaluate(() => localStorage.setItem("testAsk", "1")); await M.reload(); await sleep(4500); check("not over Sudoku", await covered(M) && !(await vis(M, "#sheet"))); await door(M, "593817"); check("it's asked on the chat list", await until(M, () => document.querySelector("#sheet:not([hidden]) h2")?.textContent === "Choose a name for calls")); await shot(M, "name");

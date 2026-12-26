@@ -2464,18 +2464,34 @@ function failsToast() {
   if (n) toast(`${n} failed attempt${n === 1 ? "" : "s"} to open since last time`, 4500);
   return n;
 }
-// One swipe to the left anywhere in Messages: straight to Sudoku. Not on a call, where hiding isn't the point,
-// nor where a finger moves sideways for something else.
+// One swipe down in Messages: straight to Sudoku. From the bar at the top it always works. Elsewhere only where
+// down has nothing to scroll back to, and not in the same go as scrolling up to there. Never on a call.
 function quickHide() {
   closeViewer(); cancelVoice(); stopPlay(); if (tray) closeTray();
   frontOn();
 }
 {
-  const own = "#call,#callbar,#setcode,#sudoku,#composer,.crop,.dgrid,.tts,.zoom,input,textarea,select,video"; let at = 0;
-  follow(document.body, e => {
-    if (S.front || !coverOn() || $("app").hidden || !$("call").hidden || e.target.closest?.(own) || (!$("viewer").hidden && zoom > 1)) return null;
-    at = Date.now(); return document.body;
-  }, pts => { if (!S.front && $("call").hidden && W.isLeft(pts, Date.now() - at)) quickHide(); });
+  const BARS = "#callbar,header.top,#chat-top,#seltop,#findbar,#vault header,.ptop", OWN = "#call,#setcode,#sudoku,#composer,.crop,.dgrid,.tts,.zoom,textarea,select,video";
+  let pts = null, at = 0, scrolled = 0;
+  const xy = e => [e.touches[0].clientX, e.touches[0].clientY];
+  // Whether the finger landed somewhere that can't scroll back up from here.
+  const still = el => {
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      if (n.scrollHeight <= n.clientHeight + 2 || !/auto|scroll/.test(getComputedStyle(n).overflowY)) continue;
+      if (n.id === "msgs" || n.scrollTop > 1 || Date.now() - scrolled < 1000) return false;
+    }
+    return true;
+  };
+  addEventListener("scroll", () => { scrolled = Date.now(); }, { capture: true, passive: true });
+  // Touches, because the phone keeps those coming where a finger may also scroll.
+  addEventListener("touchstart", e => {
+    pts = null; const el = e.target;
+    if (e.touches.length > 1 || S.front || !coverOn() || $("app").hidden || !$("call").hidden || !el.closest || el.closest(OWN) || (!$("viewer").hidden && zoom > 1)) return;
+    if (el.closest(BARS) || still(el)) { pts = [xy(e)]; at = Date.now(); }
+  }, { passive: true });
+  addEventListener("touchmove", e => { if (!pts) return; if (e.touches.length > 1) pts = null; else if (pts.length < 2000) pts.push(xy(e)); }, { passive: true });
+  addEventListener("touchend", () => { const p = pts; pts = null; if (p && !S.front && $("call").hidden && W.isDown(p, Date.now() - at)) quickHide(); });
+  addEventListener("touchcancel", () => { pts = null; });
 }
 // Calls show one name for everyone. Asked for once, on the chat list, by the version that rings like a phone.
 function maybeAskName() {
@@ -3404,7 +3420,7 @@ function waysPage() {
     <h2 class="wih">Open hidden chats</h2>
     <div class="set-group">${hold("Hold the Messages logo", "Then type your 4-digit PIN")}${tog(hid, "swHid", "Swipe across your chats", "Draw your shape on the chat list")}${hid ? change("drawHid") : ""}</div>
     <h2 class="wih">Back to Sudoku</h2>
-    <div class="set-group">${hold("Swipe left", "Anywhere in Messages, one quick swipe")}</div>
+    <div class="set-group">${hold("Swipe down", "One quick swipe from the top bar")}</div>
     <p class="muted small">Forgot a swipe? Hold the logo to get in, then draw a new one here.</p>`, {
     draw, drawHid,
     sw: () => { if (!has) return draw(); D.dropSwipe(PROF); waysPage(); toast("Swipe turned off"); },

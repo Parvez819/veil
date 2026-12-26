@@ -95,7 +95,7 @@ await run("1. nothing changes until a swipe is set", async () => {
 
 await run("2. drawing the swipe for messages", async () => {
   await ways(B);
-  check("both logo ways are always on", (await B.locator("#page .wi em").allTextContents()).join() === "Always on,Always on");
+  check("both logo ways, and the way back, are always on", (await B.locator("#page .wi em").allTextContents()).join() === "Always on,Always on,Always on");
   check("both swipes start off", (await B.locator('#page [aria-checked="true"]').count()) === 0);
   await B.click('#page [data-act="sw"]');
   check("asks for a shape", (await title(B)) === "Draw your swipe" && !(await vis(B, "#dr-next")) && !(await vis(B, "#dr-clear")));
