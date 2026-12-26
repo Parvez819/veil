@@ -79,6 +79,12 @@ export function isTry(pts, rect) {
   return pts.length > 1 && b.w >= min && b.h >= min && boxes(read(pts, null, .5)) >= 4;
 }
 
+// One straight, quick swipe to the left: the way back to Sudoku from anywhere in Messages.
+export function isLeft(pts, ms) {
+  const [x, y] = pts[0], [u, v] = pts[pts.length - 1], dx = x - u, b = bounds(pts);
+  return ms < 800 && dx >= 90 && Math.abs(v - y) <= dx * .4 && b.h <= dx * .5 && b.w <= dx * 1.15;
+}
+
 // Follows one finger from where it lands in the area until it lifts. A second finger cancels.
 // area(event) gives the element to watch, or null. Nothing is drawn, and taps go on working.
 export function follow(root, area, done, move) {

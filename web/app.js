@@ -390,7 +390,7 @@ async function enter(isNew) {
   db.collection(P.box(S.me)).onSnapshot(onMine, listenErr);
   db.doc(P.settings()).onSnapshot(s => {
     if (s.metadata.fromCache || s.metadata.hasPendingWrites || wq.get(P.settings())?.busy) return;
-    S.settings = s.exists ? JSON.parse(JSON.stringify(s.data())) : {}; applyAppearance();
+    S.settings = s.exists ? JSON.parse(JSON.stringify(s.data())) : {}; S.settingsLoaded = true; applyAppearance();
     setPresence(); applySecure(); render();
   }, listenErr);
   db.doc(P.vault()).onSnapshot(async s => {
@@ -441,7 +441,7 @@ async function enter(isNew) {
   if (GO !== null && !S.front) failsToast();
   const op = native("takeOpen"); if (op && !S.front) openWhenReady(op);
   if (SD && !D.hasCode()) showSetCode(isNew ? "new" : "update");
-  setTimeout(maybeAskNotify, isNew ? 2500 : 1500);
+  setTimeout(maybeAskNotify, isNew ? 2500 : 1500); nameT = setTimeout(maybeAskName, 3000);
   if (isNew && !PROF) setTimeout(() => toast("Your keys are ready. Tap the pencil to add a friend by email."), 500);
 }
 
@@ -2457,12 +2457,41 @@ function frontOff() {
   if (failsToast()) {}
   else if (S.lateToast) { toast(S.lateToast, 4500); S.lateToast = null; }
   if (S.askNotifyLater) { S.askNotifyLater = false; setTimeout(maybeAskNotify, 1200); }
+  if (S.askNameLater) { S.askNameLater = false; clearTimeout(nameT); nameT = setTimeout(maybeAskName, 2000); }
 }
 function failsToast() {
   const n = D.takeFails();
   if (n) toast(`${n} failed attempt${n === 1 ? "" : "s"} to open since last time`, 4500);
   return n;
 }
+// One swipe to the left anywhere in Messages: straight to Sudoku. Not on a call, where hiding isn't the point,
+// nor where a finger moves sideways for something else.
+function quickHide() {
+  closeViewer(); cancelVoice(); stopPlay(); if (tray) closeTray();
+  frontOn();
+}
+{
+  const own = "#call,#callbar,#setcode,#sudoku,#composer,.crop,.dgrid,.tts,.zoom,input,textarea,select,video"; let at = 0;
+  follow(document.body, e => {
+    if (S.front || !coverOn() || $("app").hidden || !$("call").hidden || e.target.closest?.(own) || (!$("viewer").hidden && zoom > 1)) return null;
+    at = Date.now(); return document.body;
+  }, pts => { if (!S.front && $("call").hidden && W.isLeft(pts, Date.now() - at)) quickHide(); });
+}
+// Calls show one name for everyone. Asked for once, on the chat list, by the version that rings like a phone.
+function maybeAskName() {
+  if (S.front) { S.askNameLater = true; return; }
+  if (!["on", "ask"].includes(native("lockScreenCalls")) || ringMode() !== "phone" || S.settings.callName || S.settings.callAsked) return;
+  if (!S.settingsLoaded || !D.hasCode() || S.call || S.open || S.inVault || !$("setcode").hidden || !$("sheet").hidden || !$("page").hidden || !$("viewer").hidden) { clearTimeout(nameT); nameT = setTimeout(maybeAskName, 4000); return; }
+  openSheet(`<span class="mailbox" style="margin:4px 0 12px">${ico("phone")}</span><h2>Choose a name for calls</h2>
+    <p class="muted">Calls look like regular phone calls. Every call shows this name, whoever is calling. The real name stays in your messages.</p>
+    <input class="field" id="name-ask" type="text" maxlength="40" autocomplete="off" spellcheck="false" aria-label="Name to show" placeholder="${NO_NAME}">
+    <div class="stack"><button class="btn pri" data-act="save">Save name</button><button class="btn ghost" data-act="close">Keep “${NO_NAME}”</button></div>
+    <p class="muted small" style="text-align:center">You can change it in Settings, under Calls.</p>`, {
+    save: () => { const v = $("name-ask").value.trim(); if (!v) return $("name-ask").focus(); S.settings.callName = v; saveSettings(); syncNative(); closeSheet(); toast("Name saved"); },
+  });
+  S.settings.callAsked = true; saveSettings();
+}
+let nameT = 0;
 // Called by Sudoku's search bar. A wrong code closes the app as if it crashed: no message, ever.
 window.__veilDoor = async text => {
   if (!S.front) return;
@@ -3374,6 +3403,8 @@ function waysPage() {
     <div class="set-group">${hold("Hold the Sudoku logo", "Then type your 6-digit code")}${tog(has, "sw", "Swipe on Sudoku", "Draw your shape on Sudoku's home page or a puzzle")}${has ? change("draw") : ""}</div>
     <h2 class="wih">Open hidden chats</h2>
     <div class="set-group">${hold("Hold the Messages logo", "Then type your 4-digit PIN")}${tog(hid, "swHid", "Swipe across your chats", "Draw your shape on the chat list")}${hid ? change("drawHid") : ""}</div>
+    <h2 class="wih">Back to Sudoku</h2>
+    <div class="set-group">${hold("Swipe left", "Anywhere in Messages, one quick swipe")}</div>
     <p class="muted small">Forgot a swipe? Hold the logo to get in, then draw a new one here.</p>`, {
     draw, drawHid,
     sw: () => { if (!has) return draw(); D.dropSwipe(PROF); waysPage(); toast("Swipe turned off"); },
