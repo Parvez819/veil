@@ -34,8 +34,11 @@ test("the phone alerts for hidden chats, and stays silent only for blocked and m
 });
 test("a call alert never says who or what it is, only which call", () => {
   assert.deepEqual(ring, { t: "ring", by: "aaaaaaaaaaaa", to: "bbbbbbbbbbbb", c: "abc123", at: "5" }); assert.ok(CALL_ID.test("abc123")); for (const x of ["", "a b", "x".repeat(65), "a'b"]) assert.ok(!CALL_ID.test(x), x);
-  const java = ["Ringer", "CallService"].map(f => fs.readFileSync(`android/app/src/main/java/app/veil/chat/${f}.java`, "utf8")).join();
-  for (const t of java.match(/"[^"]*"/g)) assert.ok(!/\b(call|message|voice|veil)\b/i.test(t.replace(/app\.veil\.chat/g, "")), `the phone would show ${t}`);
+  // A call may look like a phone call, but nothing shown mentions messages, the app's own name or the caller.
+  const read = f => fs.readFileSync(`android/app/src/main/java/app/veil/chat/${f}.java`, "utf8"), java = ["Ringer", "CallService", "CallFace", "RingActivity"].map(read).join();
+  for (const t of java.match(/"[^"]*"/g)) assert.ok(!/\b(messages?|chat|voice|veil)\b/i.test(t.replace(/app\.veil\.chat/g, "")), `the phone would show ${t}`);
+  for (const [, t] of java.matchAll(/setContent(?:Title|Text)\(([^)]*)\)/g)) assert.ok(/^("(Incoming call|Call in progress|Missed call|Puzzle in progress|Tap to go back to your game)"|name|TITLE|TEXT)$/.test(t), `shown: ${t}`);
+  for (const [, t] of java.matchAll(/String name = ([^;]*);/g)) assert.ok(/^(name\w*For\(c, \w+\)|Ringer\.activeName\(c\))$/.test(t), `the name comes from ${t}`);
 });
 test("older apps still get plain message alerts from the new server", () => {
   const js = fs.readFileSync("functions/index.js", "utf8"); assert.match(js, /push\(from, to, kind \? \{ kind, c \} : null\)/); assert.match(js, /call \? callData\(.*: alertData\(\{ from, to, name \}\)/);

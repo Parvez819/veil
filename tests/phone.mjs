@@ -86,7 +86,7 @@ await befriend(A, B, "rohan@example.com", "Rohan", "Aanya"); await befriend(M, A
 
 const setLook = async (p, id, name) => { await back(p, 3); await p.click("#btn-settings"); await p.click('#sheet [data-act="calls"]'); await p.click('#page [data-act="set"]'); await p.click(`#page [data-id="${id}"]`); await sleep(150); if (name !== undefined) { await p.fill("#call-name", name); await sleep(800); } };
 const text = p => p.evaluate(() => document.querySelector("#call").innerText + " " + document.querySelector("#call").innerHTML);
-const dial = async (p, c) => { for (const d of c) await p.click(`#call [data-k="${d}"]`); await sleep(600); };
+const dial = async (p, c) => { await p.bringToFront(); for (const d of c) await p.tap(`#call [data-k="${d}"]`); await sleep(600); };
 const shot = (p, n) => p.screenshot({ path: `${SHOTS}/phone-${n}.png` });
 await chat(B, "Aanya"); await B.click("#req-add"); await sleep(300); await back(B);
 
