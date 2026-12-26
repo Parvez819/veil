@@ -3224,8 +3224,8 @@ function callOver(k, why) {
   drawCall();
 }
 window.veilCall = what => {
-  const k = S.call; if (!k) { if (what !== "mute" && what !== "spk") answerEnd(true); return; }
-  if (what === "mute") return muteCall(k); if (what === "spk") return loudCall(k);
+  const k = S.call; if (!k) { if (what !== "mute") answerEnd(true); return; }
+  if (what === "mute") return muteCall(k);
   if (what === "no" ? k.eng.st === "in" : k.eng.st !== "in") k.eng.end();
 };
 const muteCall = k => { k.eng.mute(!k.eng.muted); drawCall(); };
@@ -3258,7 +3258,7 @@ function drawCall() {
   if (S.front && !over) callAwake = false; else if (vid !== callAwake) { callAwake = vid; native("keepScreenOn", vid); }
   const sec = full && isHid(k.peer) && (!look || vid); if (sec !== callSecure) { callSecure = sec; applySecure(); }
   if (!k) { el.innerHTML = ""; el._h = ""; return; }
-  if (k.eng.st !== "in" && !k.done) native("callState", k.eng.muted, k.spk, k.eng.upAt || 0);
+  if (k.eng.st !== "in" && !k.done) native("callState", k.eng.muted, k.eng.upAt || 0);
   const priv = callPrivate(k.peer), name = esc(callName(k.peer)), incoming = k.eng.st === "in";
   if (!bar.hidden) { bar.innerHTML = `${ico("phone")}<span><b>${name}</b><small>${k.eng.upAt ? "Tap to go back to the call" : callLine(k)}</small></span><time id="cb-time">${k.eng.upAt ? CA.clock(k.eng.secs()) : ""}</time>`; return; }
   const cell = (act, icon, t, on, cls = "") => `<button type="button" class="${cls}" data-act="${act}" ${on === null ? "" : `aria-pressed="${on}"`}>${ico(icon)}${t}</button>`;

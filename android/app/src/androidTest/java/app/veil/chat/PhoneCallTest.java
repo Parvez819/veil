@@ -51,7 +51,8 @@ public class PhoneCallTest {
     }
 
     @After
-    public void tidy() {
+    public void tidy() throws Exception {
+        d.executeShellCommand("locksettings clear --old 4826");
         Ringer.stop(c, "");
         CallService.stop(c);
         c.getSystemService(NotificationManager.class).cancelAll();
@@ -85,8 +86,9 @@ public class PhoneCallTest {
     }
 
     private void lock() throws Exception {
+        d.executeShellCommand("locksettings set-pin 4826");
         d.sleep();
-        Thread.sleep(1500);
+        for (int i = 0; i < 40 && !locked(); i++) Thread.sleep(200);
         assertTrue("the phone is locked", locked());
     }
 
@@ -146,14 +148,18 @@ public class PhoneCallTest {
         d.wait(Until.hasObject(By.pkg("app.veil.chat")), 10000);
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> CallService.start(c));
         for (int i = 0; i < 50 && find(null, 3) == null; i++) Thread.sleep(100);
-        CallService.state(c, true, false, System.currentTimeMillis() - 65000);
+        CallService.state(c, true, System.currentTimeMillis() - 65000);
         Thread.sleep(500);
         d.pressHome();
         d.openNotification();
         assertTrue("the chosen name", d.wait(Until.hasObject(By.text(NAME)), 6000));
         shot("6-talking");
-        assertTrue("Unmute, since it's muted", d.hasObject(By.textContains("nmute")));
-        assertTrue("Speaker", d.hasObject(By.textContains("peaker")));
-        assertTrue("Hang up", d.hasObject(By.textContains("ang")));
+        if (!d.hasObject(By.textContains("nmute"))) { // older Android folds it up
+            UiObject2 more = d.findObject(By.desc("Expand"));
+            if (more != null) more.click();
+        }
+        assertTrue("Unmute, since it's muted", d.wait(Until.hasObject(By.text(java.util.regex.Pattern.compile("unmute", java.util.regex.Pattern.CASE_INSENSITIVE))), 4000));
+        assertTrue("Hang up", d.hasObject(By.text(java.util.regex.Pattern.compile("hang up", java.util.regex.Pattern.CASE_INSENSITIVE))));
+        shot("7-talking-open");
     }
 }

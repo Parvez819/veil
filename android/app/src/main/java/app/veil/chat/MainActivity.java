@@ -638,8 +638,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean callState(boolean muted, boolean speaker, double since) {
-            CallService.state(MainActivity.this, muted, speaker, (long) since);
+        public boolean callState(boolean muted, double since) {
+            CallService.state(MainActivity.this, muted, (long) since);
             return true;
         }
 

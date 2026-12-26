@@ -103,7 +103,7 @@ await run("2. ringing over Sudoku, no code needed", async () => {
 });
 await run("3. everything stays in reach", async () => {
   await B.click('#call [data-act="mute"]'); check("mute", await B.evaluate(() => window.__pcs.at(-1).getSenders()[0].track.enabled === false) && (await last(B, "callState"))[0] === true); await B.evaluate(() => window.veilCall("mute")); check("the notification's Mute works too", (await B.getAttribute('#call [data-act="mute"]', "aria-pressed")) === "false");
-  await B.evaluate(() => window.veilCall("spk")); check("and its Speaker", (await last(B, "callSpeaker"))[0] === true && (await last(B, "callState"))[1] === true && (await last(B, "callState"))[2] > 0);
+  await B.click('#call [data-act="spk"]'); check("speaker", (await last(B, "callSpeaker"))[0] === true); check("the notification knows since when they talk", (await last(B, "callState"))[1] > 0);
   await toSudoku(B); check("leaving the app and coming back: still the call, not Sudoku", await vis(B, "#call") && await heard(A) > 5); check("Back only leaves the app", (await B.evaluate(() => window.veilBack())) === false && await vis(B, "#call"));
 });
 await run("4. the keypad", async () => {

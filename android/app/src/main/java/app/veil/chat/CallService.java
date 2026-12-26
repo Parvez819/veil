@@ -17,18 +17,17 @@ import androidx.core.graphics.drawable.IconCompat;
 
 /**
  * Keeps a call going while another app or Sudoku is on screen. Android requires a notification for that,
- * so it reads like a game that's still open, or like any phone call with Mute, Speaker and End, as chosen.
+ * so it reads like a game that's still open, or like any phone call with Mute and Hang up, as chosen.
  */
 public class CallService extends Service {
     private static final String CHANNEL = "playing", TALK = "talking";
-    private static boolean on, muted, loud;
+    private static boolean on, muted;
     private static long since;
 
     /** What the notification of a phone-like call shows. */
-    static void state(Context c, boolean mute, boolean speaker, long up) {
-        if (mute == muted && speaker == loud && up == since) return;
+    static void state(Context c, boolean mute, long up) {
+        if (mute == muted && up == since) return;
         muted = mute;
-        loud = speaker;
         since = up;
         if (!on || !Ringer.looksLikePhone(c)) return;
         try { androidx.core.app.NotificationManagerCompat.from(c).notify(3, talking(c)); } catch (SecurityException ignored) { }
@@ -55,8 +54,8 @@ public class CallService extends Service {
                 .setOnlyAlertOnce(true)
                 .setContentIntent(open(c))
                 .setStyle(NotificationCompat.CallStyle.forOngoingCall(who, button(c, 5, CallReceiver.END)))
-                .addAction(R.drawable.ic_mic_off, muted ? "Unmute" : "Mute", button(c, 10, CallReceiver.MUTE))
-                .addAction(R.drawable.ic_speaker, loud ? "Speaker off" : "Speaker", button(c, 11, CallReceiver.SPEAKER));
+                .addAction(R.drawable.ic_mic_off, muted ? "Unmute" : "Mute", button(c, 10, CallReceiver.MUTE));
+        // Android shows one button of ours next to its own Hang up, so the speaker is on the call screen only.
         if (since > 0) b.setWhen(since).setShowWhen(true).setUsesChronometer(true); else b.setShowWhen(false);
         return b.build();
     }
@@ -73,7 +72,7 @@ public class CallService extends Service {
 
 
     static void start(Context c) {
-        muted = loud = false;
+        muted = false;
         since = 0;
         try { ContextCompat.startForegroundService(c, new Intent(c, CallService.class)); } catch (Exception ignored) { }
     }
