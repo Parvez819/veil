@@ -259,12 +259,26 @@ public class MainActivity extends Activity {
         cover = CallFace.connecting(this, Ringer.nameFor(this, to), () -> { answer = null; Ringer.markGone(this, id); tellCall("end"); giveUp.run(); });
         addContentView(cover, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         cover.requestApplyInsets();
+        bars(true);
         later.removeCallbacks(giveUp);
         later.postDelayed(giveUp, 30000);
         overLock();
     }
 
-    private final Runnable giveUp = () -> { waiting = false; uncover(); overLock(); };
+    private final Runnable giveUp = () -> { waiting = false; uncover(); bars(false); overLock(); };
+
+    private Runnable barsBack;
+
+    /** Dark strips above and below while a call fills the screen, and what was there before afterwards. */
+    @SuppressWarnings("deprecation")
+    private void bars(boolean call) {
+        if (call == (barsBack != null)) return;
+        if (!call) { barsBack.run(); barsBack = null; return; }
+        final android.view.Window w = getWindow();
+        final int top = w.getStatusBarColor(), low = w.getNavigationBarColor(), ui = w.getDecorView().getSystemUiVisibility();
+        barsBack = () -> { w.setStatusBarColor(top); w.setNavigationBarColor(low); w.getDecorView().setSystemUiVisibility(ui); };
+        CallFace.bars(w);
+    }
 
     private void uncover() {
         if (cover != null && cover.getParent() != null) ((ViewGroup) cover.getParent()).removeView(cover);
@@ -288,7 +302,7 @@ public class MainActivity extends Activity {
         }
         if (want || !RingActivity.locked(this)) return;
         // Opened messages from the call's keypad: Android asks for the phone's own lock first. Otherwise, away.
-        if (!covered && Build.VERSION.SDK_INT >= 26) ((android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE)).requestDismissKeyguard(this, null);
+        if (!covered && callAudio.active() && Build.VERSION.SDK_INT >= 26) ((android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE)).requestDismissKeyguard(this, null);
         else moveTaskToBack(true);
     }
 
@@ -634,6 +648,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean callShown() {
             runOnUiThread(() -> uncover());
+            return true;
+        }
+
+        /** A call fills the screen, or no longer does. */
+        @JavascriptInterface
+        public boolean callBars(boolean on) {
+            runOnUiThread(() -> { if (on || !waiting) bars(on); });
             return true;
         }
 

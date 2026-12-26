@@ -52,6 +52,14 @@ public class PhoneCallTest {
 
     @After
     public void tidy() throws Exception {
+        if (locked()) {
+            d.wakeUp();
+            d.executeShellCommand("wm dismiss-keyguard");
+            Thread.sleep(1500);
+            d.executeShellCommand("input text 4826");
+            d.pressEnter();
+            for (int i = 0; i < 40 && locked(); i++) Thread.sleep(200);
+        }
         d.executeShellCommand("locksettings clear --old 4826");
         Ringer.stop(c, "");
         CallService.stop(c);

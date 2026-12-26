@@ -35,8 +35,7 @@ public class RingActivity extends Activity {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(CallFace.BACK);
-        getWindow().setNavigationBarColor(CallFace.BACK);
+        CallFace.bars(getWindow());
         take(getIntent());
     }
 

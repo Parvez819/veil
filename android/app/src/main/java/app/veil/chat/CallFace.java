@@ -11,6 +11,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -129,6 +130,15 @@ final class CallFace {
         p.setTextAlign(Paint.Align.CENTER);
         g.drawText(letter(name), s / 2f, s / 2f - (p.ascent() + p.descent()) / 2, p);
         return b;
+    }
+
+    /** The phone's own strips above and below, in the call's colour with light icons. */
+    @SuppressWarnings("deprecation")
+    static void bars(Window w) {
+        w.setStatusBarColor(BACK);
+        w.setNavigationBarColor(BACK);
+        View d = w.getDecorView();
+        d.setSystemUiVisibility(d.getSystemUiVisibility() & ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (android.os.Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0)));
     }
 
     static int dp(Context c, int n) {

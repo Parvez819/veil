@@ -3035,7 +3035,7 @@ function askRelay() {
 }
 const findIce = async () => [...ICE, ...(CONFIG.notifyUrl ? await askRelay() : [])];
 const callSeen = new Map(), callDone = new Set(), callNote = new Map(); // note last seen / calls that are over / call my note is about
-let callOverNow = false, callUi = null, noteQ = Promise.resolve(), postQ = Promise.resolve(), callTs = 0, micWait = null, callTick = 0, ringback = null, camWait = null, callAwake = false, callSecure = false;
+let callDark = false, callOverNow = false, callUi = null, noteQ = Promise.resolve(), postQ = Promise.resolve(), callTs = 0, micWait = null, callTick = 0, ringback = null, camWait = null, callAwake = false, callSecure = false;
 // How calls look and ring. "phone", the usual one: like any phone call, under one name the person chose, whoever
 // is calling, so it can stay on screen over Sudoku with everything in reach. "puzzle": rings as a puzzle, and
 // Sudoku hides the call. With "quiet" and "off" a call that's going on looks like a phone call too.
@@ -3247,6 +3247,7 @@ function callClock() {
 }
 function drawCall() {
   camSync();
+  queueMicrotask(() => { const dark = !$("call").hidden && (!S.front || callOverNow); if (dark !== callDark) { callDark = dark; native("callBars", dark); } });
   const wait = !callUi && !!answered && !answered.no, look = plain(), over = S.front && (wait || (!!callUi && onTop(callUi)));
   document.body.classList.toggle("overcall", over); $("call").classList.toggle("plain", look);
   if (over !== callOverNow) { callOverNow = over; applySecure(); }
